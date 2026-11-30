@@ -32,6 +32,9 @@
 
 #include "strategy.h"
 #include "field_analyzer.h"
+#include "rival_tuning.h"
+#include "localization_denoiser_by_area.h"
+#include "localization_denoiser_by_action.h"
 
 #include "action_chain_holder.h"
 #include "sample_field_evaluator.h"
@@ -83,6 +86,8 @@
 #include <sstream>
 #include <string>
 #include <cstdlib>
+#include <chrono>    // PROFILING TEMPORAL O5
+#include <fstream>   // PROFILING TEMPORAL O5
 
 using namespace rcsc;
 
@@ -96,6 +101,12 @@ SamplePlayer::SamplePlayer()
     : PlayerAgent(),
       M_communication()
 {
+    // Denoiser de localización (port Cyrus 2026-07-11): variante ByArea.
+    // ByAction se PROBÓ Y FALLÓ su gate (tanda 2026-07-12: GF combinado
+    // 0.29 vs 0.71 de ByArea; RoboCIn 1.0→0.43 GF y GA 2.7→3.3) — el modelo
+    // "rival racional" estima peor que la factibilidad física pura a este
+    // nivel de rivales. NO reintentar sin evidencia nueva.
+    M_localization_denoiser = new LocalizationDenoiserByArea();
     M_field_evaluator = createFieldEvaluator();
     M_action_generator = createActionGenerator();
 
@@ -220,7 +231,124 @@ SamplePlayer::initImpl( CmdLineParser & cmd_parser )
 void
 SamplePlayer::actionImpl()
 {
+    // VIGÍA DE RENDIMIENTO (permanente, costo ~0): registra en
+    // ./slow_actions.csv (CWD del lanzamiento) cada decisión que tarde >70ms
+    // (dorsal,ciclo,ms). Un ciclo >70ms suele costar la acción ("lost kick" =
+    // jugadores que se quedan pensando). Ya cazó 2 regresiones reales:
+    // eval-limit 320 (jul-05) y scape_voronoi sin escalonar (jul-11).
+    // Leerlo tras cada tanda: eventos en ciclos <20 o fronteras (3000/6000)
+    // son arranque/descanso e ignorables.
+    struct ProfileGuard {
+        std::chrono::steady_clock::time_point t0;
+        const rcsc::WorldModel & wm;
+        explicit ProfileGuard( const rcsc::WorldModel & w )
+            : t0( std::chrono::steady_clock::now() ), wm( w ) { }
+        ~ProfileGuard() {
+            const double ms = std::chrono::duration_cast<std::chrono::microseconds>(
+                std::chrono::steady_clock::now() - t0 ).count() / 1000.0;
+            if ( ms > 70.0 ) {
+                std::ofstream f( "slow_actions.csv", std::ios::app );
+                f << wm.self().unum() << ',' << wm.time().cycle()
+                  << ',' << ms << '\n';
+            }
+        }
+    } profile_guard_( world() );
+
     SamplePlayer::player_port = this->config().port();
+
+    // Denoiser (port Cyrus 2026-07-11): corregir posiciones en el WM ANTES de
+    // cualquier decisión. En Cyrus esto corre vía hook virtual de su fork;
+    // aquí el inicio de actionImpl es el mismo punto efectivo (WM ya
+    // actualizado, ninguna decisión tomada aún).
+    update_player_by_denoiser();
+
+    // AUDITORÍA DE RUIDO RESIDUAL (temporal; track-de-ruido paso 1, 2026-07-12).
+    // Solo se activa corriendo con `--fullstate reference` (debug_fullstate):
+    // el agente mantiene el WM ruidoso QUE DECIDE y el fullstate de verdad.
+    // Cada 10 ciclos, cada jugador escribe UNA fila con el error |WM−verdad|
+    // por objeto — DESPUÉS del denoiser, para medir lo que él NO corrige:
+    // ciclo,unum,ball_perr,ball_verr,self_err,opp<10m,opp10-25,opp>25,mate_err
+    // Archivo: ./noise_audit.csv (CWD del lanzamiento). Costo cero sin el flag.
+    if ( config().debugFullstate()
+         && fullstateWorld().time() == world().time()
+         && world().gameMode().type() == rcsc::GameMode::PlayOn
+         && world().time().cycle() % 10 == 0 )
+    {
+        const rcsc::WorldModel & nw = world();
+        const rcsc::WorldModel & fs = fullstateWorld();
+        double opp_err[3] = { 0, 0, 0 };
+        int    opp_cnt[3] = { 0, 0, 0 };
+        double mate_err = 0.0; int mate_cnt = 0;
+        for ( int u = 1; u <= 11; ++u )
+        {
+            const rcsc::AbstractPlayerObject * fp = fs.theirPlayer( u );
+            const rcsc::AbstractPlayerObject * np = nw.theirPlayer( u );
+            if ( fp && np && np->unum() > 0 )
+            {
+                const double d_true = fs.self().pos().dist( fp->pos() );
+                const int band = ( d_true < 10.0 ? 0 : d_true < 25.0 ? 1 : 2 );
+                opp_err[band] += np->pos().dist( fp->pos() );
+                opp_cnt[band] += 1;
+            }
+            const rcsc::AbstractPlayerObject * fm = fs.ourPlayer( u );
+            const rcsc::AbstractPlayerObject * nm = nw.ourPlayer( u );
+            if ( fm && nm && nm->unum() > 0 && u != nw.self().unum() )
+            {
+                mate_err += nm->pos().dist( fm->pos() );
+                mate_cnt += 1;
+            }
+        }
+        std::ofstream f( "noise_audit.csv", std::ios::app );
+        f << nw.time().cycle() << ',' << nw.self().unum()
+          << ',' << nw.ball().pos().dist( fs.ball().pos() )
+          << ',' << ( nw.ball().vel() - fs.ball().vel() ).r()
+          << ',' << nw.self().pos().dist( fs.self().pos() )
+          << ',' << ( opp_cnt[0] ? opp_err[0] / opp_cnt[0] : -1.0 )
+          << ',' << ( opp_cnt[1] ? opp_err[1] / opp_cnt[1] : -1.0 )
+          << ',' << ( opp_cnt[2] ? opp_err[2] / opp_cnt[2] : -1.0 )
+          << ',' << ( mate_cnt   ? mate_err   / mate_cnt   : -1.0 ) << '\n';
+    }
+
+    // AUDITORÍA NECK (temporal; track-de-ruido paso 5, 2026-07-12). Mide lo
+    // que el cuello debería mantener fresco: cuando YO soy (o estoy a ≤1
+    // ciclo de ser) el portador, ¿qué tan rancios están los rivales que
+    // importan para decidir el pase/regate? Zona definida sobre la VERDAD
+    // (fullstate) — rivales a <30m del balón real y no muy por detrás — para
+    // que los fantasmas no-vistos cuenten en vez de esconderse.
+    // ./neck_audit.csv: ciclo,unum,n_zona,err_medio,poscount_medio,frac_frescos(pc<=2)
+    if ( config().debugFullstate()
+         && fullstateWorld().time() == world().time()
+         && world().gameMode().type() == rcsc::GameMode::PlayOn
+         && ( world().self().isKickable()
+              || world().interceptTable().selfStep() <= 1 ) )
+    {
+        const rcsc::WorldModel & nw = world();
+        const rcsc::WorldModel & fs = fullstateWorld();
+        double err_sum = 0.0; double pc_sum = 0.0;
+        int n_zone = 0; int n_fresh = 0;
+        for ( int u = 1; u <= 11; ++u )
+        {
+            const rcsc::AbstractPlayerObject * fp = fs.theirPlayer( u );
+            const rcsc::AbstractPlayerObject * np = nw.theirPlayer( u );
+            if ( ! fp || ! np || np->unum() <= 0 ) continue;
+            if ( fp->pos().dist( fs.ball().pos() ) > 30.0 ) continue;
+            if ( fp->pos().x < fs.ball().pos().x - 10.0 ) continue;
+            err_sum += np->pos().dist( fp->pos() );
+            pc_sum  += np->posCount();
+            if ( np->posCount() <= 2 ) ++n_fresh;
+            ++n_zone;
+        }
+        if ( n_zone > 0 )
+        {
+            std::ofstream f( "neck_audit.csv", std::ios::app );
+            f << nw.time().cycle() << ',' << nw.self().unum()
+              << ',' << n_zone
+              << ',' << err_sum / n_zone
+              << ',' << pc_sum / n_zone
+              << ',' << static_cast<double>( n_fresh ) / n_zone << '\n';
+        }
+    }
+
     if ( this->audioSensor().trainerMessageTime() == world().time() )
     {
         std::cerr << world().ourTeamName() << ' ' << world().self().unum()
@@ -234,6 +362,7 @@ SamplePlayer::actionImpl()
     //
     // update strategy and analyzer
     //
+    RivalTuning::i().update( world() );  // perillas por rival (lazy, 1 vez)
     Strategy::instance().update( world() );
     FieldAnalyzer::instance().update( world() );
 
@@ -817,15 +946,17 @@ SamplePlayer::createActionGenerator() const
     //
     // cross
     //
+    // O3 (2026-07-05): 1→2 — habilita el plan "pase al extremo → centro atrás"
+    // (el cutback real es a 2 toques y antes ni se enumeraba).
     g->addGenerator( new ActGen_MaxActionChainLengthFilter
-                     ( new ActGen_Cross(), 1 ) );
+                     ( new ActGen_Cross(), 2 ) );
 
     //
     // direct pass
     //
-    // g->addGenerator( new ActGen_RangeActionChainLengthFilter
-    //                  ( new ActGen_DirectPass(),
-    //                    2, ActGen_RangeActionChainLengthFilter::MAX ) );
+    g->addGenerator( new ActGen_RangeActionChainLengthFilter
+                     ( new ActGen_DirectPass(),
+                       2, ActGen_RangeActionChainLengthFilter::MAX ) );
 
     //
     // short dribble
@@ -842,9 +973,18 @@ SamplePlayer::createActionGenerator() const
     //
     // simple dribble
     //
-    // g->addGenerator( new ActGen_RangeActionChainLengthFilter
-    //                  ( new ActGen_SimpleDribble(),
-    //                    2, ActGen_RangeActionChainLengthFilter::MAX ) );
+    g->addGenerator( new ActGen_RangeActionChainLengthFilter
+                     ( new ActGen_SimpleDribble(),
+                       2, ActGen_RangeActionChainLengthFilter::MAX ) );
 
     return ActionGenerator::ConstPtr( g );
+}
+
+/*-------------------------------------------------------------------*/
+// Denoiser de localización (port Cyrus 2026-07-11).
+void
+SamplePlayer::update_player_by_denoiser()
+{
+    M_localization_denoiser->update( this );
+    M_localization_denoiser->debug( this );
 }

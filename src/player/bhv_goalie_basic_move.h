@@ -47,12 +47,19 @@ public:
 
 private:
 
+    bool doOffensiveIntercept( rcsc::PlayerAgent * agent );
+    bool doOffensivePositioning( rcsc::PlayerAgent * agent );
+    void getOffenseivePos( rcsc::PlayerAgent * agent,
+                           rcsc::Vector2D &move_point );
+    double getOffensiveMoveDashPower( rcsc::PlayerAgent * agent,
+                                      const rcsc::Vector2D & homePos );
+
     rcsc::Vector2D getTargetPoint( rcsc::PlayerAgent * agent );
     double getBasicDashPower( rcsc::PlayerAgent * agent,
                               const rcsc::Vector2D & move_point );
 
     bool doPrepareDeepCross( rcsc::PlayerAgent * agent,
-                             const rcsc::Vector2D & move_point );
+                             rcsc::Vector2D & move_point );
     bool doStopAtMovePoint( rcsc::PlayerAgent * agent,
                             const rcsc::Vector2D & move_point );
     bool doMoveForDangerousState( rcsc::PlayerAgent * agent,
@@ -72,6 +79,8 @@ private:
                               const double & dist_thr,
                               const double & dash_power,
                               const double & back_power_rate = 0.7 );
+
+    bool doHeliosGolie( rcsc::PlayerAgent * agent);
 
 };
 

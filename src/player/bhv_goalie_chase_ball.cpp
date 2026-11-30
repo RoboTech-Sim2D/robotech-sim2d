@@ -21,7 +21,6 @@
 
  *EndCopyright:
  */
-//>>> EDIT TEST: marcador Fecha: 01/08/2025
 
 /////////////////////////////////////////////////////////////////////
 
@@ -46,6 +45,7 @@
 #include <rcsc/common/logger.h>
 #include <rcsc/common/server_param.h>
 #include <rcsc/geom/line_2d.h>
+#include "bhv_tackle_intercept.h"
 
 using namespace rcsc;
 
@@ -58,10 +58,10 @@ Bhv_GoalieChaseBall::execute( PlayerAgent * agent )
 {
     dlog.addText( Logger::TEAM,
                   __FILE__": Bhv_GoalieChaseBall" );
-
+    const WorldModel & wm = agent->world();
     //////////////////////////////////////////////////////////////////
     // tackle
-    if ( Bhv_BasicTackle( 0.8, 90.0 ).execute( agent ) )
+    if ( Bhv_BasicTackle( Bhv_BasicTackle::calc_takle_prob(wm)).execute( agent ) )
     {
         dlog.addText( Logger::TEAM,
                       __FILE__": tackle" );
@@ -69,7 +69,7 @@ Bhv_GoalieChaseBall::execute( PlayerAgent * agent )
     }
 
     const ServerParam & SP = ServerParam::i();
-    const WorldModel & wm = agent->world();
+
 
     ////////////////////////////////////////////////////////////////////////
     // get active interception catch point
@@ -84,25 +84,66 @@ Bhv_GoalieChaseBall::execute( PlayerAgent * agent )
 
     //----------------------------------------------------------
     const Line2D ball_line( wm.ball().pos(), wm.ball().vel().th() );
-    const Line2D defend_line( Vector2D( wm.self().pos().x, -10.0 ),
-                              Vector2D( wm.self().pos().x, 10.0 ) );
+    const Line2D defend_line( Vector2D( -52, -10.0 ),
+                              Vector2D( -52, 10.0 ) );
 
     if ( my_int_pos.x > - SP.pitchHalfLength() - 1.0
          && my_int_pos.x < SP.ourPenaltyAreaLineX() - pen_thr
          && my_int_pos.absY() < SP.penaltyAreaHalfWidth() - pen_thr )
     {
-        // Portero siempre a máxima potencia al interceptar — nunca ahorrar energía
         dlog.addText( Logger::TEAM,
-                      __FILE__": execute normal intercept" );
+                      __FILE__": execute normal intercept1" );
         agent->debugClient().addMessage( "Intercept(0)" );
         Body_Intercept( false ).execute( agent );
         agent->setNeckAction( new Neck_TurnToBall() );
         return true;
     }
 
+
+    if ( my_int_pos.x < - SP.pitchHalfLength() + 0.5
+         && is_ball_shoot_moving(agent))
+    {
+        dlog.addText( Logger::TEAM,
+                      __FILE__": execute normal intercept2" );
+
+        // Vector2D my_int_tackle_pos = wm.ball().inertiaPoint(wm.interceptTable().selfStep());  // CURUS_LIB
+        // if ( my_int_tackle_pos.x > - SP.pitchHalfLength() - 1.0
+        //      && my_int_tackle_pos.x < SP.ourPenaltyAreaLineX() - pen_thr
+        //      && my_int_tackle_pos.absY() < SP.penaltyAreaHalfWidth() - pen_thr )
+        // {
+        //     dlog.addText( Logger::TEAM,
+        //                   __FILE__": execute tackle intercept" );
+        //     agent->debugClient().addMessage( "Intercept tackle" );
+        //     Body_Intercept( false ).executeTackle( agent );  // CURUS_LIB
+        //     agent->setNeckAction( new Neck_TurnToBall() );
+        //     return true;
+        // }
+        if(bhv_tackle_intercept::intercept_cycle(wm).first!=1000 && wm.ball().inertiaPoint(bhv_tackle_intercept::intercept_cycle(wm).first).x > -52.5){
+            if(bhv_tackle_intercept().execute(agent)){
+                dlog.addText( Logger::TEAM,
+                              __FILE__": execute bhv tackle intercept" );
+                agent->debugClient().addMessage( "tackle intercept" );
+                agent->setNeckAction( new Neck_TurnToBall() );
+                return true;
+            }
+        }
+    }
+
     int self_goalie_min = wm.interceptTable().selfStep();
     int opp_min_cyc = wm.interceptTable().opponentStep();
 
+//    if (self_goalie_min <= 2){
+//        if (wm.ball().inertiaPoint(self_goalie_min).x > -52.5){
+//            if ( Body_Intercept( false ).execute( agent ) )
+//            {
+//                dlog.addText( Logger::TEAM,
+//                              __FILE__": execute normal interception" );
+//                agent->debugClient().addMessage( "Intercept(11)" );
+//                agent->setNeckAction( new Neck_TurnToBall() );
+//                return true;
+//            }
+//        }
+//    }
     Vector2D intersection = ball_line.intersection( defend_line );
     if ( ! intersection.isValid()
          || ball_line.dist( wm.self().pos() ) < SP.catchableArea() * 0.8
@@ -129,12 +170,12 @@ Bhv_GoalieChaseBall::execute( PlayerAgent * agent )
 
             dlog.addText( Logger::TEAM,
                           __FILE__": execute. ball vel has same slope to my body??"
-                          " myvel-ang=%f body=%f. go to ball direct",
+                                  " myvel-ang=%f body=%f. go to ball direct",
                           wm.ball().vel().th().degree(),
                           wm.self().body().degree() );
             // ball vel angle is same to my body angle
             agent->debugClient().addMessage( "GoToCatch(1)" );
-            doGoToCatchPoint( agent, wm.ball().pos() );
+            doGoToCatchPoint( agent, wm.ball().inertiaPoint(1) );
             return true;
         }
     }
@@ -167,9 +208,9 @@ Bhv_GoalieChaseBall::execute( PlayerAgent * agent )
     //----------------------------------------------------------
     // check already there
     const Vector2D my_inertia_final_pos
-        = wm.self().pos()
-        + wm.self().vel()
-        / (1.0 - wm.self().playerType().playerDecay());
+            = wm.self().pos()
+            + wm.self().vel()
+            / (1.0 - wm.self().playerType().playerDecay());
     double dist_thr = 0.2 + wm.ball().distFromSelf() * 0.1;
     if ( dist_thr < 0.5 ) dist_thr = 0.5;
 
@@ -222,7 +263,7 @@ Bhv_GoalieChaseBall::doGoToCatchPoint( PlayerAgent * agent,
     rel.rotate( - wm.self().body() );
     AngleDeg rel_angle = rel.th();
     const double angle_buf
-        = std::fabs( AngleDeg::atan2_deg( SP.catchableArea() * 0.9, rel.r() ) );
+            = std::fabs( AngleDeg::atan2_deg( SP.catchableArea() * 0.9, rel.r() ) );
 
     dlog.addText( Logger::TEAM,
                   __FILE__": GoToCatchPoint. (%.1f, %.1f). angle_diff=%.1f. angle_buf=%.1f",
@@ -276,7 +317,8 @@ Bhv_GoalieChaseBall::doGoToCatchPoint( PlayerAgent * agent,
                       __FILE__": turn %.1f for forward dash",
                       rel_angle.degree() );
         agent->debugClient().addMessage( "GoToCatch:F-Turn" );
-        agent->doTurn( rel_angle );
+        if (!Body_GoToPoint(target_point, 0.1, 100).execute(agent))
+            agent->doTurn( rel_angle );
     }
     else
     {
@@ -296,37 +338,98 @@ Bhv_GoalieChaseBall::doGoToCatchPoint( PlayerAgent * agent,
 
  */
 bool
-Bhv_GoalieChaseBall::is_ball_chase_situation( const PlayerAgent  * agent )
+Bhv_GoalieChaseBall::is_ball_chase_situation( PlayerAgent  * agent )
 {
-    //Debug global para saber si va por el balon
     const WorldModel & wm = agent->world();
-    // ——— DEBUG: distancia y pasos de interceptación ———
-    {
-        double dist = wm.ball().distFromSelf();
-        int self_min = wm.interceptTable().selfStep();
-        int opp_min = wm.interceptTable().opponentStep();
-        dlog.addText( Logger::TEAM,
-            "DBG GoalChase: dist=%.2f self=%d opp=%d",
-            dist, self_min, opp_min );
-        std::cerr << "  -> chaseBall" << std::endl;
-    }
-    
 
-    //if ( wm.gameMode().type() != GameMode::PlayOn )
-    //{
-    //    return false;
-    //}
+    if ( wm.gameMode().type() != GameMode::PlayOn )
+    {
+        return false;
+    }
 
     const ServerParam & SP = ServerParam::i();
 
     int self_min = wm.interceptTable().selfStep();
+    int self_min_tackle = wm.interceptTable().selfStep();
     int opp_min = wm.interceptTable().opponentStep();
+    int mate_min = wm.interceptTable().teammateStep();
 
+    Vector2D self_min_pos = wm.ball().inertiaPoint(self_min);
+    Vector2D mate_min_pos = wm.ball().inertiaPoint(mate_min);
+    Vector2D opp_min_pos = wm.ball().inertiaPoint(opp_min);
+    Vector2D self_min_tackle_pos = wm.ball().inertiaPoint(self_min_tackle);
+
+    Rect2D ourPA = SP.ourPenaltyArea();
+
+    agent->debugClient().addCircle(self_min_tackle_pos,0.5);
+    agent->debugClient().addCircle(self_min_pos,0.25);
+    ////////////////////////////////////////////////////////////////////////
+    // check shoot moving
+    if ( is_ball_shoot_moving( agent ) )
+    {
+        dlog.addText( Logger::TEAM, __FILE__": ball maybe in goal" );
+        if ( self_min_pos.x > -52 )
+        {
+            dlog.addText( Logger::TEAM, __FILE__": golie can intercept before goal" );
+            if ( self_min < opp_min + (ourPA.contains(self_min_pos) ? 1 : 0 ) )
+            {
+                dlog.addText( Logger::TEAM, __FILE__": intercept before opp" );
+                if ( self_min <= mate_min + 1)
+                {
+                    dlog.addText( Logger::TEAM, __FILE__": intercept before tm" );
+                    return true;
+                }
+                else
+                {
+                    dlog.addText( Logger::TEAM, __FILE__": intercept after tm" );
+                    return false;
+                }
+            }
+            else
+            {
+                dlog.addText( Logger::TEAM, __FILE__": intercept after opp" );
+                return false;
+            }
+        }
+        else if ( self_min_tackle_pos.x > -52 )
+        {
+            dlog.addText( Logger::TEAM, __FILE__": golie can tackle intercept before olie" );
+            if ( self_min_tackle < opp_min + (ourPA.contains(self_min_tackle_pos) ? 1 : 0 ) )
+            {
+                dlog.addText( Logger::TEAM, __FILE__": intercept before opp" );
+                if ( self_min_tackle <= mate_min + 1)
+                {
+                    dlog.addText( Logger::TEAM, __FILE__": intercept before tm" );
+                    return true;
+                }
+                else
+                {
+                    dlog.addText( Logger::TEAM, __FILE__": intercept after tm" );
+                    return false;
+                }
+            }
+            else
+            {
+                dlog.addText( Logger::TEAM, __FILE__": intercept after opp" );
+                return false;
+            }
+        }
+        else if ( opp_min_pos.x > -52 )
+        {
+            dlog.addText( Logger::TEAM, __FILE__": opp intercept before goal" );
+            return false;
+        }
+        else
+        {
+            dlog.addText( Logger::TEAM, __FILE__": ball must be in goal" );
+            return true;
+        }
+    }
     ////////////////////////////////////////////////////////////////////////
     // ball is in very dangerous area
     const Vector2D ball_next_pos = wm.ball().pos() + wm.ball().vel();
-    if ( ball_next_pos.x < -SP.pitchHalfLength() + 15.0
-         && ball_next_pos.absY() < SP.goalHalfWidth() + 5.0 )
+    if ( ball_next_pos.x < -SP.pitchHalfLength() + 8.0
+         && ball_next_pos.absY() < SP.goalHalfWidth() + 3.0 )
     {
         // exist kickable teammate
         // avoid back pass
@@ -343,73 +446,42 @@ Bhv_GoalieChaseBall::is_ball_chase_situation( const PlayerAgent  * agent )
                           __FILE__": danger area. ball is very near." );
             return true;
         }
-        else if ( self_min > opp_min + 3
-                  && opp_min < 7 )
+        else if ( self_min > opp_min + 1 )
+        {
+            if ( mate_min <= opp_min)
+            {
+                dlog.addText( Logger::TEAM,
+                              __FILE__": danger area. opponent may get tha ball faster than me" );
+                return false;
+            }
+            else if ( self_min_tackle > opp_min )
+            {
+                dlog.addText( Logger::TEAM,
+                              __FILE__": danger area. opponent may get tha ball faster than me" );
+                return false;
+            }
+        }
+        else if ( mate_min < self_min - 2)
         {
             dlog.addText( Logger::TEAM,
-                          __FILE__": danger area. opponent may get tha ball faster than me" );
+                          __FILE__": danger area. teammate may get tha ball faster than me" );
             return false;
         }
-        else
-        {
-            dlog.addText( Logger::TEAM,
-                          __FILE__": danger area. chase ball" );
-            return true;
-        }
-    }
-
-    ////////////////////////////////////////////////////////////////////////
-    // check shoot moving
-    if ( is_ball_shoot_moving( agent )
-         && self_min < opp_min )
-    {
         dlog.addText( Logger::TEAM,
-                      __FILE__": shoot moving. chase ball" );
+                      __FILE__": danger area. chase ball" );
         return true;
-         std::cerr << "Se mueve la pelota" << std::endl;
     }
 
     ////////////////////////////////////////////////////////////////////////
     // get active interception catch point
 
-    const Vector2D my_int_pos = wm.ball().inertiaPoint( wm.interceptTable().selfStep() );
-
-    ////////////////////////////////////////////////////////////////////////
-    // SWEEPER-KEEPER: balón libre rodando hacia portería, portero sale a interceptar
-    if ( ! wm.kickableOpponent()
-         && ! wm.kickableTeammate()
-         && wm.ball().vel().x < -0.4          // balón moviéndose hacia nuestra portería
-         && wm.ball().pos().x < 0.0           // balón en nuestra mitad
-         && self_min <= opp_min + 2           // portero llega igual o antes que rival
-         && my_int_pos.x < SP.ourPenaltyAreaLineX() + 8.0  // intercepción no muy lejos del área
-         && my_int_pos.absY() < SP.penaltyAreaHalfWidth() + 3.0 )
-    {
-        dlog.addText( Logger::TEAM,
-                      __FILE__": sweeper-keeper: salgo a interceptar balon libre" );
-        std::cerr << "SWEEPER: balon libre hacia porteria, salgo" << std::endl;
-        return true;
-    }
-
     double pen_thr = wm.ball().distFromSelf() * 0.1 + 1.0;
     if ( pen_thr < 1.0 ) pen_thr = 1.0;
-    if ( my_int_pos.absY() > SP.penaltyAreaHalfWidth() * 1.5 - pen_thr
-         || my_int_pos.x > SP.ourPenaltyAreaLineX() - pen_thr )
+    if ( self_min_pos.absY() > SP.penaltyAreaHalfWidth() - pen_thr
+         || self_min_pos.x > SP.ourPenaltyAreaLineX() - pen_thr )
     {
         dlog.addText( Logger::TEAM,
                       __FILE__": intercept point is out of penalty" );
-        return false;
-    }
-
-    ////////////////////////////////////////////////////////////////////////
-    // NUEVO: No perseguir si el balón se está alejando de la portería
-    // Solo bloquear chase si balón se aleja Y está fuera del área peligrosa
-    if ( wm.ball().vel().x > 0.3
-         && wm.ball().pos().x > SP.ourPenaltyAreaLineX() )
-    {
-        dlog.addText( Logger::TEAM,
-                      __FILE__": ball is moving away from goal. vel.x=%.2f don't chase",
-                      wm.ball().vel().x );
-        std::cerr << "Balón alejándose (vel.x=" << wm.ball().vel().x << "), no persigo" << std::endl;
         return false;
     }
 
@@ -429,27 +501,24 @@ Bhv_GoalieChaseBall::is_ball_chase_situation( const PlayerAgent  * agent )
     {
         dlog.addText( Logger::TEAM,
                       __FILE__": opponent reach the ball faster than me" );
-        std::cerr << "Me gana el duelo el contrario" << std::endl;
         return false;
     }
 
-    const double my_dist_to_catch = wm.self().pos().dist( my_int_pos );
+    const double my_dist_to_catch = wm.self().pos().dist( self_min_pos );
 
     double opp_min_dist = 10000.0;
-    wm.getOpponentNearestTo( my_int_pos, 30, &opp_min_dist );
+    wm.getOpponentNearestTo( self_min_pos, 30, &opp_min_dist );
 
     if ( opp_min_dist < my_dist_to_catch - 2.0 )
     {
         dlog.addText( Logger::TEAM,
                       __FILE__": opponent is nearer than me. my_dist=%.2f  opp_dist=%.2f",
                       my_dist_to_catch, opp_min_dist );
-        std::cerr << "Me gana el duelo el contrario" << std::endl;
         return false;
     }
 
     dlog.addText( Logger::TEAM,
                   __FILE__": exist interception point. try chase." );
-    std::cerr << "Voy a por el balon" << std::endl;
     return true;
 }
 
@@ -463,51 +532,29 @@ Bhv_GoalieChaseBall::is_ball_shoot_moving( const PlayerAgent * agent )
     const ServerParam & SP = ServerParam::i();
     const WorldModel & wm = agent->world();
 
-    if ( wm.ball().distFromSelf() > 70.0 )
+    if ( wm.ball().distFromSelf() > 30.0 )
     {
         return false;
     }
 
-#if 1
-    if ( wm.ball().pos().x > -24.0 )
+    if ( wm.ball().pos().x > -25.0 )
     {
         return false;
     }
-#endif
 
     // check opponent kicker
     if ( wm.kickableOpponent() )
     {
         dlog.addText( Logger::TEAM,
                       __FILE__": check shoot moving. opponent kickable " );
-        std::cerr << "Mirando tiro, oponente batible" << std::endl;
         return false;
     }
     else if ( wm.kickableTeammate() )
     {
         dlog.addText( Logger::TEAM,
                       __FILE__": check shoot moving. teammate kickable" );
-        std::cerr << "Mirando tiro, compañero batible" << std::endl;
         return false;
     }
-
-    if ( wm.ball().vel().absX() < 0.1 )
-    {
-        if ( wm.ball().pos().x < -30.0
-             && wm.ball().pos().absY() < SP.goalHalfWidth() + 1.0 )
-        {
-            dlog.addText( Logger::TEAM,
-                          __FILE__": check shoot moving. bvel.x(%f) is ZERO. but near to goal",
-                          wm.ball().vel().x );
-            std::cerr << "Mirando tiro, pelota quieta cerca de la portería" << std::endl;
-            return true;
-        }
-        dlog.addText( Logger::TEAM,
-                      __FILE__": check shoot moving. bvel,x is small" );
-        std::cerr << "Mirando tiro, pelota quieta" << std::endl;
-        return false;
-    }
-
 
     const Line2D ball_line( wm.ball().pos(), wm.ball().vel().th() );
     const double intersection_y = ball_line.getY( -SP.pitchHalfLength() );
@@ -515,23 +562,18 @@ Bhv_GoalieChaseBall::is_ball_shoot_moving( const PlayerAgent * agent )
     if ( std::fabs( ball_line.b() ) > 0.1
          && std::fabs( intersection_y ) < SP.goalHalfWidth() + 2.0 )
     {
-        if ( wm.ball().pos().x < -40.0
-             && wm.ball().pos().absY() < 15.0 )
-        {
-            const Vector2D end_point
+        const Vector2D end_point
                 = wm.ball().pos()
                 + wm.ball().vel() / ( 1.0 - SP.ballDecay());
-            if ( wm.ball().vel().r() > 0.5 // 1.0
-                 && end_point.x < -SP.pitchHalfLength() + 2.0 )
-            {
-                dlog.addText( Logger::TEAM,
-                              __FILE__": shoot to Y(%.1f). ball_line a=%.1f, b=%.1f, c=%.1f",
-                              intersection_y,
-                              ball_line.a(),
-                              ball_line.b(),
-                              ball_line.c() );
-                return true;
-            }
+        if ( end_point.x < -SP.pitchHalfLength() + 2.0 )
+        {
+            dlog.addText( Logger::TEAM,
+                          __FILE__": shoot to Y(%.1f). ball_line a=%.1f, b=%.1f, c=%.1f",
+                          intersection_y,
+                          ball_line.a(),
+                          ball_line.b(),
+                          ball_line.c() );
+            return true;
         }
     }
 

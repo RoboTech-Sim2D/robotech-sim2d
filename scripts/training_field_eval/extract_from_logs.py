@@ -32,7 +32,9 @@ import math
 from collections import defaultdict
 
 # How many cycles ahead to look for a goal (defines "good position")
-SCORE_HORIZON = 300  # ~30 seconds of game time
+# 2026-07-13: 300 → 150. Con 300 el crédito se asignaba a jugadas de hace
+# 30 segundos (ruido puro); 150 ≈ una posesión larga.
+SCORE_HORIZON = 150
 
 # Minimum cycle interval between samples (avoid redundant data)
 SAMPLE_INTERVAL = 10
@@ -201,9 +203,14 @@ def process_log_file(filepath):
         print(f"  No frames found, skipping")
         return []
 
-    goals = find_goal_cycles(filepath)
-    our_goal_cycles = set(c for c, s in goals if s == our_side)
-    print(f"  Found {len(goals)} goals total, {len(our_goal_cycles)} by RoboTech")
+    # 2026-07-13 ETIQUETA SIMÉTRICA: la red vieja solo veía "¿anotamos?" y
+    # aprendió a empujar jugadas que también regalaban contragolpes (−9 netGD
+    # medido). Ahora el PRÓXIMO gol dentro del horizonte decide la etiqueta:
+    #   nuestro → 1.0 | rival → 0.0 | ninguno → 0.5 (neutral)
+    # El C++ ya interpreta 0.5 como neutro ((score-0.5)*60), cero cambios allí.
+    goals = sorted(find_goal_cycles(filepath))
+    print(f"  Found {len(goals)} goals total "
+          f"({sum(1 for _, s in goals if s == our_side)} by RoboTech)")
 
     samples = []
     last_sample_cycle = -SAMPLE_INTERVAL
@@ -220,12 +227,15 @@ def process_log_file(filepath):
         if closest_dist > 2.0:  # ~kickable area
             continue
 
-        # Check if we score within horizon
-        label = 0
-        for gc in our_goal_cycles:
-            if 0 < gc - cycle <= SCORE_HORIZON:
-                label = 1
+        # Próximo gol dentro del horizonte (el primero manda)
+        label = 0.5
+        for gc, gside in goals:
+            if gc <= cycle:
+                continue
+            if gc - cycle > SCORE_HORIZON:
                 break
+            label = 1.0 if gside == our_side else 0.0
+            break
 
         features = extract_features(frame, our_side)
         samples.append(features + [label])
@@ -237,25 +247,44 @@ def process_log_file(filepath):
 
 def main():
     if len(sys.argv) < 3:
-        print("Usage: python3 extract_from_logs.py <logs_dir> <output_dir>")
-        print("  logs_dir:   directory containing .rcg or .rcg.gz files")
-        print("  output_dir: directory to write CSV output")
+        print("Usage: python3 extract_from_logs.py <logs_dir> <output_dir> [exclude_dir1 exclude_dir2 ...]")
+        print("  logs_dir:    directory containing .rcg or .rcg.gz files")
+        print("  output_dir:  directory to write CSV output")
+        print("  exclude_dirN: subdirectory names to skip (e.g. LOGS_ANTES_300526)")
+        print()
+        print("Example:")
+        print("  python3 extract_from_logs.py /home/robotechtecnl/ data/ LOGS_ANTES_300526 Descargas")
         sys.exit(1)
 
     logs_dir = sys.argv[1]
     output_dir = sys.argv[2]
+    # Any extra arguments are directory names to exclude from the walk
+    excluded_dirs = set(sys.argv[3:]) if len(sys.argv) > 3 else set()
+    if excluded_dirs:
+        print(f"Excluding subdirectories: {excluded_dirs}")
+
     os.makedirs(output_dir, exist_ok=True)
 
     # Find all RCG files (skip files with "null" in name — formation tests without opponent)
     rcg_files = []
     skipped = 0
+    skipped_dirs = 0
     for root, dirs, files in os.walk(logs_dir):
+        # Prune excluded directories so os.walk won't descend into them.
+        # dirs[:] = ... modifies the list in-place, which is what os.walk requires.
+        before = len(dirs)
+        dirs[:] = [d for d in dirs if d not in excluded_dirs]
+        skipped_dirs += before - len(dirs)
+
         for f in files:
             if f.endswith('.rcg') or f.endswith('.rcg.gz'):
                 if 'null' in f.lower():
                     skipped += 1
                     continue
                 rcg_files.append(os.path.join(root, f))
+
+    if skipped_dirs:
+        print(f"Skipped {skipped_dirs} excluded subdirectorie(s)")
 
     if not rcg_files:
         print(f"No .rcg files found in {logs_dir} (skipped {skipped} null matches)")
@@ -288,8 +317,12 @@ def main():
         writer.writerow(header)
         writer.writerows(all_samples)
 
-    positive = sum(1 for s in all_samples if s[-1] == 1)
-    print(f"\nTotal: {len(all_samples)} samples, {positive} positive ({100*positive/len(all_samples):.1f}%)")
+    pos = sum(1 for s in all_samples if s[-1] == 1.0)
+    neg = sum(1 for s in all_samples if s[-1] == 0.0)
+    neu = len(all_samples) - pos - neg
+    print(f"\nTotal: {len(all_samples)} samples | anotamos={pos} "
+          f"({100*pos/len(all_samples):.1f}%) encajamos={neg} "
+          f"({100*neg/len(all_samples):.1f}%) neutral={neu}")
     print(f"Output: {output_file}")
 
 

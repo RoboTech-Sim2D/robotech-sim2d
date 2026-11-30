@@ -50,6 +50,19 @@ class CmdLineParser;
 class WorldModel;
 }
 
+// Key parameters for the ported Cyrus defensive system.
+// Start with the calibrated constants; tune after match data is collected.
+struct DefenseMoveSetting {
+    double midTh_posFinderHPosXNegativeTerm { 5.0 };
+    double midTh_posFinderBackDistXPlusTerm { 2.0 };
+    double antiDefThreshold                 { 2.0 };
+    double midMarkThreshold                 { 1.5 };
+    double goalMarkThreshold                { 0.5 };
+    double dangerMarkRadius                 { 15.0 };
+    double throughPassDangerDist            { 12.0 };
+    double blockMinPowerRate                { 0.3  };
+};
+
 enum PositionType {
     Position_Left = -1,
     Position_Center = 0,
@@ -65,10 +78,21 @@ enum SituationType {
     PenaltyKick_Situation,
 };
 
+// Compat mínima con la API de Cyrus (para piezas portadas selectivamente,
+// hoy: body_intercept_plan). Mapea por roleNumber: 1 GK, 2-5 back, 6-8 half.
+enum class PostLine {
+    golie,
+    back,
+    half,
+    forward
+};
 
 class Strategy {
 public:
+    PostLine tmLine( size_t unum ) const;
+
     static const std::string BEFORE_KICK_OFF_CONF;
+    static const std::string BEFORE_KICK_OFF_OUR_CONF;
     static const std::string NORMAL_FORMATION_CONF;
     static const std::string DEFENSE_FORMATION_CONF;
     static const std::string OFFENSE_FORMATION_CONF;
@@ -81,7 +105,6 @@ public:
     static const std::string SETPLAY_OUR_FORMATION_CONF;
     static const std::string INDIRECT_FREEKICK_OPP_FORMATION_CONF;
     static const std::string INDIRECT_FREEKICK_OUR_FORMATION_CONF;
-    static const std::string AFTER_GOAL_FORMATION_CONF;
     static const std::string AFTER_GOAL_FORMATION_CONF_Left;
     static const std::string AFTER_GOAL_FORMATION_CONF_Right;
     static const std::string AFTER_GOAL_FORMATION_CONF_T_Left;
@@ -94,6 +117,12 @@ public:
 
         BA_None
     };
+
+    static const DefenseMoveSetting & defenseSetting()
+      {
+          static const DefenseMoveSetting s;
+          return s;
+      }
 
 private:
     //
@@ -111,6 +140,7 @@ private:
     //
 
     rcsc::Formation::Ptr M_before_kick_off_formation;
+    rcsc::Formation::Ptr M_before_kick_off_our_formation;
 
     rcsc::Formation::Ptr M_normal_formation;
     rcsc::Formation::Ptr M_defense_formation;
@@ -202,6 +232,11 @@ public:
 
     bool isMarkerType( const int unum ) const;
 
+    // Per-player defensive threshold (adapted from Cyrus isDefenseSituation)
+    // Returns true if THIS player should adopt a defensive posture based on
+    // their role and the current ball position — independent of team situation.
+    bool isPersonalDefenseSituation( const rcsc::WorldModel & wm,
+                                      int unum ) const;
 
     SoccerRole::Ptr createRole( const int unum,
                                 const rcsc::WorldModel & wm ) const;
@@ -213,6 +248,9 @@ private:
     void updateSituation( const rcsc::WorldModel & wm );
     // update the current position table
     void updatePosition( const rcsc::WorldModel & wm );
+    // dynamic formation shifts applied on top of base formation (F523 style)
+    void applyDynamicFormationShifts( const rcsc::WorldModel & wm,
+                                       const rcsc::Vector2D & ball_pos );
 
     rcsc::Formation::Ptr createFormation( const std::string & filepath );
 

@@ -150,8 +150,10 @@ static double dnn_evaluate( const PredictState & state, const WorldModel & wm )
     s_field_eval_dnn->Calculate(input);
     double score = s_field_eval_dnn->mOutput(0, 0);  // sigmoid output [0, 1]
 
-    // Scale to meaningful range: 0.5 neutral, >0.5 favorable
-    return (score - 0.5) * 4.0;  // maps [0,1] → [-2, +2]
+    // Scale to meaningful range: 0.5 neutral, >0.5 favorable.
+    // ±30 compite con los bonuses de zona (~6-12) y el término Voronoi (≤40)
+    // sin tapar el shoot bonus (~90k). Con ±2 el modelo era decorativo.
+    return (score - 0.5) * 60.0;  // maps [0,1] → [-30, +30]
 #else
     (void)state; (void)wm;
     return 0.0;
@@ -200,29 +202,95 @@ SampleFieldEvaluator::operator()(const PredictState &state,
     // DNN bonus: trained from match logs (adds [-2, +2] to score)
     result += dnn_evaluate( state, wm );
 
-    // Pass-over-dribble bonus: ball travels at decay 0.94 vs player decay 0.40,
-    // meaning passing is ~3x faster than dribbling. Chains with short passes
-    // advance play more efficiently and give opponents less time to reorganize.
+    // ── RoboCIn Localization: zone-aware action bonuses ──────────────────────
+    // Field divided into 3 zones by x:
+    //   Defensive  (Z1): x < -20  → escaping pressure is top priority
+    //   Midfield   (Z2): -20..15  → spacing and forward progression valued
+    //   Offensive  (Z3): x > 15   → goal proximity and shot creation valued
+    //
+    // Rules derived from RoboCIn 2023/2024 TDP §3 (zone classifier):
+    //   - Backward passes get no bonus (ever) — they waste sequences
+    //   - Forward passes get zone-scaled bonus: bigger in midfield/offensive
+    //   - Dribble forward in sparse zone (Z2/Z3) is rewarded
+    //   - Dribble backward always penalized
     if ( ! path.empty() )
     {
-        for ( const auto & asp : path )
+        for ( size_t i = 0; i < path.size(); ++i )
         {
+            const auto & asp = path[i];
+
+            // Ball origin for this action
+            const Vector2D & origin = ( i == 0 )
+                ? wm.ball().pos()
+                : path[i-1].state().ball().pos();
+            const Vector2D & dest = asp.action().targetPoint();
+
+            double dx = dest.x - origin.x;
+            double dy = dest.y - origin.y;
+            double forward_gain = dx;  // positive = toward opp goal
+
+            // Zone of the origin
+            double zone_mult;
+            if ( origin.x < -20.0 )
+                zone_mult = 1.0;   // Z1: modest bonus — any forward progress helps
+            else if ( origin.x < 15.0 )
+                zone_mult = 2.0;   // Z2: midfield — forward progression is crucial
+            else
+                zone_mult = 3.0;   // Z3: offensive — maximize goal threat
+
             if ( asp.action().category() == CooperativeAction::Pass )
             {
-                double pass_dist = asp.action().targetPoint().dist( state.ball().pos() );
-                // Strongly favor passes: ball at 0.94 decay vs player 0.40
-                // Short passes are safer and faster
-                if ( pass_dist < 15.0 )
-                    result += 1.5;   // short passes: fast, accurate
-                else if ( pass_dist < 25.0 )
-                    result += 1.0;   // medium passes: good
-                else
-                    result += 0.5;   // long passes: still better than dribble
+                // #3 Cutback (pase atrás desde el fondo/banda hacia el área central):
+                // el balón llega al punto de penalti desde una posición honda y
+                // abierta. Es de altísimo valor (remate franco) pero con la regla
+                // vieja caía como "pase hacia atrás" (dx<=0) y se PENALIZABA — una
+                // causa directa del túnel lateral. Lo premiamos fuerte y salteamos
+                // el resto de la lógica direccional. Umbrales: destino en el área
+                // central (x>30, |y|<12) y origen hondo (x>36) o más abierto que
+                // el destino (banda → centro).
+                const bool is_cutback =
+                    dest.x > 30.0 && std::fabs( dest.y ) < 12.0
+                    && ( origin.x > 36.0
+                         || std::fabs( origin.y ) > std::fabs( dest.y ) + 8.0 );
+
+                if ( is_cutback )
+                {
+                    // O3 (2026-07-05): 6→12. Con O1/O2 el receptor del cutback
+                    // ya EXISTE (P7 en el borde, P11 en el penal); +6 no
+                    // competía con el término de hueco Voronoi (hasta +40).
+                    // P2a PROBADO Y REVERTIDO (2026-07-12): 12→18 no movió
+                    // los toques centrales (5%) y la tanda salió con GF 0.25.
+                    // LECCIÓN: perillas finas del evaluador son indetectables
+                    // con tandas secuenciales de N=20 (GF varía 0.25-0.71
+                    // entre tandas iguales) — si se retoman, usar el harness
+                    // A/B pareado (run_ab_vs_opponent.sh).
+                    result += 12.0;
+                }
+                else if ( forward_gain > 0.0 )
+                {
+                    // Forward pass: bonus scales with advancement × zone
+                    double angle = std::fabs( std::atan2( dy, dx ) * 180.0 / M_PI );
+                    double direction_mult = ( angle <= 30.0 ) ? 1.5   // through
+                                         : ( angle <= 70.0 ) ? 1.0   // diagonal
+                                         :                     0.4;  // wide cross
+
+                    result += zone_mult * direction_mult
+                              * std::min( forward_gain / 10.0, 2.0 );
+                }
+                else if ( forward_gain < -3.0 )
+                {
+                    // Retroceso real: malus pequeño escalado por zona.
+                    // Lateral (|dx| <= 3) sigue sin bonus ni malus.
+                    result -= std::min( -forward_gain / 10.0, 1.5 )
+                              * zone_mult * 0.5;
+                }
             }
             else if ( asp.action().category() == CooperativeAction::Dribble )
             {
-                // Penalize dribble chains: much slower than passing
-                result -= 0.3;
+                if ( forward_gain > 0.5 )
+                    result += zone_mult * 0.4;   // dribble forward: small reward
+                else
+                    result -= 0.5;               // dribble backward: penalize
             }
         }
     }
@@ -258,6 +326,33 @@ evaluate_state( const PredictState & state, const rcsc::WorldModel & wm )
                       "(eval) XXX null holder" );
 #endif
         return - DBL_MAX / 2.0;
+    }
+
+    // RoboCIn 2024 §2: Strongly penalize any action chain that ends with
+    // the opponent gaining possession. Zone-scaled: losing the ball at x=40
+    // is far less dangerous than at x=-30, and a flat penalty made risky
+    // vertical passes always lose against safe lateral recycling.
+    //
+    // O6 (2026-07-05): el escalado x*4 era simbólico (perder en x=45 seguía
+    // costando −320 contra un cutback de +12 y un hueco de +40) — razón
+    // matemática de que el portador SIEMPRE reciclara a banda aunque el
+    // receptor central existiera (track O1-O5: ocupación y carreras ✓ pero
+    // conversión plana). Alivio adicional SOLO en zona de definición (x>25):
+    // perder el balón junto a SU área es la pérdida barata (deben cruzar
+    // toda la cancha; tenemos rest-defense P6 + trigger estrecho). En campo
+    // propio sigue siendo catastrófico (−500..−420, sin cambio).
+    //   x:    0     20     30     36     40     45    ≥47
+    //   pen: −500  −420   −320   −224   −160   −80   −60(cap)
+    if ( holder->side() != state.ourSide() )
+    {
+#ifdef DEBUG_PRINT
+        dlog.addText( Logger::ACTION_CHAIN,
+                      "(eval) XXX opponent gains possession" );
+#endif
+        const double bx = state.ball().pos().x;
+        double loss = -500.0 + std::max( 0.0, bx ) * 4.0
+                             + std::max( 0.0, bx - 25.0 ) * 12.0;
+        return std::min( loss, -60.0 );
     }
 
     const int holder_unum = holder->unum();
@@ -345,6 +440,22 @@ evaluate_state( const PredictState & state, const rcsc::WorldModel & wm )
 
     double point = state.ball().pos().x * weight;
 
+    // Non-linear bonus for proximity to opponent goal (Z3 — offensive zone),
+    // ESCALADO POR CENTRALIDAD. Antes dependía solo de X → un balón en (50,-27)
+    // (esquina muerta) valía IGUAL que en (50,0) (punto de penalti), así que el
+    // ataque derivaba a las bandas/esquina (P9/P7 camponeaban el córner, 0 toques
+    // centrales en el área, 0 goles). Un balón hondo pero abierto es casi un
+    // callejón sin salida: lo descontamos por |y|.
+    if ( state.ball().pos().x > 15.0 )
+    {
+        double approach = state.ball().pos().x - 15.0;  // 0..37.5
+        const double aby = state.ball().pos().absY();
+        const double central_factor = ( aby < 10.0 )
+            ? 1.0
+            : std::max( 0.25, 1.0 - ( aby - 10.0 ) / 30.0 );  // |y|=10→1.0, 25→0.5, 40→0.25
+        point += approach * approach * 0.08 * central_factor;  // centro ~4× la esquina
+    }
+
         Vector2D best_point = ServerParam::i().theirTeamGoalPos();
 
     // G2d: new eval function
@@ -356,7 +467,7 @@ evaluate_state( const PredictState & state, const rcsc::WorldModel & wm )
 	else
 	{
 
-		if ( wm.ball().pos().x < 35.0 &&  state.ball().pos().x > 5.0 )
+		if ( wm.ball().pos().x < 35.0 &&  state.ball().pos().x > -15.0 )
 		{
                        VoronoiDiagram vd;
 
@@ -373,12 +484,21 @@ evaluate_state( const PredictState & state, const rcsc::WorldModel & wm )
 
 			    double max_dist = -1000.0;
 
+                            // En zona media exigir progresión: los huecos de Voronoi
+                            // laterales/atrasados alimentaban la circulación sin profundidad.
+                            double min_vertex_x = state.ball().pos().x - 5.0;
+                            if ( state.ball().pos().x > -10.0
+                                 && state.ball().pos().x < 25.0 )
+                            {
+                                min_vertex_x = state.ball().pos().x + 2.0;
+                            }
+
                             for ( VoronoiDiagram::Vector2DCont::const_iterator p = vd.vertices().begin(),
                                       end = vd.vertices().end();
                                           p != end;
                                           ++p )
                             {
-						if ( (*p).x < state.ball().pos().x - 5.0 || (*p).x > 52.5 || fabs((*p).y) > 34.0 )
+						if ( (*p).x < min_vertex_x || (*p).x > 52.5 || fabs((*p).y) > 34.0 )
 							continue;
 
 						if ( ( (*p) - state.ball().pos() ).length() > 34.0 )
@@ -410,9 +530,18 @@ evaluate_state( const PredictState & state, const rcsc::WorldModel & wm )
 						if ( wm.self().pos().x < (*p).x && tmp.length() > 7.0 && our_dist > tmp.length() )
                                                         our_dist = tmp.length();
 
-					if (max_dist < min_dist - our_dist )
+					// #4 Sesgo de centralidad en zona profunda: en x>30 un hueco de
+					// Voronoi pegado a la banda alimenta el "túnel lateral" (centros
+					// muertos). A igualdad de espacio, preferir el hueco más central
+					// (half-space / punto de penalti) restando un término por |y|.
+					// No afecta la zona media (x<=30), donde abrir a banda sí sirve.
+					double vscore = min_dist - our_dist;
+					if ( (*p).x > 30.0 )
+						vscore -= std::max( 0.0, (*p).absY() - 8.0 ) * 0.5;
+
+					if (max_dist < vscore )
 					{
-						max_dist = min_dist - our_dist;
+						max_dist = vscore;
 						best_point = (*p);
 					}
 
@@ -514,9 +643,16 @@ evaluate_state( const PredictState & state, const rcsc::WorldModel & wm )
                                                         our_dist = tmp.length();
 
 
-					if (max_dist < min_dist - our_dist ) 
+					// O3 (2026-07-05): mismo sesgo de centralidad que el 1er
+					// lazo (L515-517) — este 2º lazo (puntos sobre la línea de
+					// offside) seguía premiando el hueco de la esquina.
+					double vscore2 = min_dist - our_dist;
+					if ( (*p).x > 30.0 )
+						vscore2 -= std::max( 0.0, (*p).absY() - 8.0 ) * 0.5;
+
+					if (max_dist < vscore2 )
 					{
-						max_dist = min_dist - our_dist;
+						max_dist = vscore2;
 						best_point = (*p);
 					}
 			    }
@@ -548,18 +684,28 @@ evaluate_state( const PredictState & state, const rcsc::WorldModel & wm )
                                         state.getPlayers( new OpponentOrUnknownPlayerPredicate( state.ourSide() ) ),
                                         VALID_PLAYER_THRESHOLD ) )
     {
-        point += 1.0e+6;
+        // Proportional shoot bonus: larger angle = better shooting position.
+        // Replaces flat 1e+6 — allows agent to distinguish tight angles from open ones.
+        // Scale 1000 * degrees: max ~90° → 90,000, well above all other bonuses (~200 max).
+        const Vector2D & hpos = holder->pos();
+        const AngleDeg ang1 = ( Vector2D( SP.pitchHalfLength(),  SP.goalHalfWidth() ) - hpos ).th();
+        const AngleDeg ang2 = ( Vector2D( SP.pitchHalfLength(), -SP.goalHalfWidth() ) - hpos ).th();
+        double shoot_angle_deg = ( ang1 - ang2 ).abs();
+        if ( shoot_angle_deg > 180.0 ) shoot_angle_deg = 360.0 - shoot_angle_deg;
+        point += 1000.0 * shoot_angle_deg;
 #ifdef DEBUG_PRINT
         dlog.addText( Logger::ACTION_CHAIN,
-                      "(eval) bonus for goal %f (%f)", 1.0e+6, point );
+                      "(eval) bonus for goal angle=%.1f bonus=%.0f (%f)",
+                      shoot_angle_deg, 1000.0 * shoot_angle_deg, point );
 #endif
 
         if ( holder_unum == state.self().unum() )
         {
-            point += 5.0e+5;
+            point += 500.0 * shoot_angle_deg;  // self-bonus: proportional to angle
 #ifdef DEBUG_PRINT
             dlog.addText( Logger::ACTION_CHAIN,
-                          "(eval) bonus for goal self %f (%f)", 5.0e+5, point );
+                          "(eval) bonus for goal self %.0f (%f)",
+                          500.0 * shoot_angle_deg, point );
 #endif
         }
     }

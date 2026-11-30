@@ -605,6 +605,177 @@ void
 Bhv_SetPlay::doBasicTheirSetPlayMove( PlayerAgent * agent )
 {
     const WorldModel & wm = agent->world();
+    const ServerParam & SP = ServerParam::i();
+
+    // ── Cobertura del balón (falta rival en nuestra mitad) ──────────────────
+    // Un jugador se planta en la línea balón→portería justo fuera del círculo
+    // reglamentario (9.15m) para tapar el tiro directo y el centro tenso.
+    // Asignación determinista: el jugador de campo más cercano al punto.
+    if ( wm.ball().pos().x < -15.0 && ! wm.self().goalie() )
+    {
+        const Vector2D our_goal( -SP.pitchHalfLength(), 0.0 );
+        Vector2D dir = our_goal - wm.ball().pos();
+        const double len = dir.r();
+        if ( len > 1.0 )
+        {
+            Vector2D cover_point = wm.ball().pos() + dir * ( 10.5 / len );
+            cover_point.x = std::max( cover_point.x, -SP.pitchHalfLength() + 1.5 );
+
+            const double my_d = wm.self().pos().dist( cover_point );
+            bool i_am_nearest = true;
+            for ( const PlayerObject * tm : wm.teammates() )
+            {
+                if ( ! tm || tm->goalie() ) continue;
+                const double d = tm->pos().dist( cover_point );
+                // Cede si el compañero está claramente más cerca; en zona de
+                // empate (±0.5m) desempata el unum menor. El margen anterior
+                // (ir salvo que alguien estuviera 1m MÁS cerca) hacía que
+                // 3-4 jugadores se creyeran asignados y se apilaran.
+                if ( d < my_d - 0.5
+                     || ( std::fabs( d - my_d ) <= 0.5
+                          && tm->unum() > 0
+                          && tm->unum() < wm.self().unum() ) )
+                {
+                    i_am_nearest = false;
+                    break;
+                }
+            }
+
+            if ( i_am_nearest )
+            {
+                agent->debugClient().addMessage( "SetPlayCoverBall" );
+                agent->debugClient().setTarget( cover_point );
+                dlog.addText( Logger::TEAM,
+                              __FILE__": their setplay, cover ball lane (%.1f, %.1f)",
+                              cover_point.x, cover_point.y );
+
+                double dash_power = Bhv_SetPlay::get_set_play_dash_power( agent );
+                if ( ! Body_GoToPoint( cover_point, 0.7, dash_power ).execute( agent ) )
+                {
+                    Body_TurnToBall().execute( agent );
+                }
+                agent->setNeckAction( new Neck_TurnToBall() );
+                return;
+            }
+        }
+    }
+
+    // ── RoboCIn 2024 §3: Set Play Marking (deterministic assignment) ──
+    // All eligible players compute the same sorted assignment independently,
+    // avoiding double-marking without shared state.
+    // Opponents sorted by threat (distance to our goal, ascending).
+    // Markers sorted by home-position y (matching lateral role to lateral threat).
+    // Defensive players (home x < -10) skip when ball is in our half.
+    {
+        const Vector2D ball_pos = wm.ball().pos();
+        const Vector2D home_pos = Strategy::i().getPosition( wm.self().unum() );
+        const Vector2D our_goal( -SP.pitchHalfLength(), 0.0 );
+
+        const bool ball_our_half = ( ball_pos.x < -15.0 );
+        // Los defensas SÍ marcan con balón en nuestra mitad. Excluirlos
+        // dejaba a los rivales del área sin marcar en las faltas más
+        // peligrosas: los medios/puntas elegibles fallaban después el
+        // límite de distancia a su home y nadie ejecutaba la marca.
+        const bool should_mark   = ! wm.self().goalie()
+                                   && ball_pos.x < 15.0;
+
+        if ( should_mark )
+        {
+            const double excl_radius = 9.5;
+
+            // 1. Collect markable threats sorted by danger (closest to our goal first)
+            std::vector<const PlayerObject *> threats;
+            for ( const PlayerObject * opp : wm.opponents() )
+            {
+                if ( ! opp ) continue;
+                if ( opp->posCount() > 5 ) continue;
+                if ( opp->pos().dist( ball_pos ) < excl_radius ) continue;
+                if ( opp->pos().x > 20.0 ) continue;
+                threats.push_back( opp );
+            }
+            std::sort( threats.begin(), threats.end(),
+                       [&our_goal]( const PlayerObject * a, const PlayerObject * b ) {
+                           return a->pos().dist( our_goal ) < b->pos().dist( our_goal );
+                       } );
+
+            // 2. Collect eligible marker unums sorted by home-y (lateral matching)
+            //    Uses same eligibility criteria as should_mark, applied per teammate.
+            std::vector<std::pair<double, int>> marker_hy_unum; // (home_y, unum)
+            for ( const PlayerObject * tm : wm.teammates() )
+            {
+                if ( ! tm || tm->goalie() ) continue;
+                if ( tm->unum() < 1 ) continue;  // compañero no reconocido (unum=-1): sin él no se puede asignar marca
+                const Vector2D tm_home = Strategy::i().getPosition( tm->unum() );
+                double hy = tm_home.isValid() ? tm_home.y : tm->pos().y;
+                marker_hy_unum.emplace_back( hy, tm->unum() );
+            }
+            // Add self
+            {
+                double my_hy = home_pos.isValid() ? home_pos.y : wm.self().pos().y;
+                marker_hy_unum.emplace_back( my_hy, wm.self().unum() );
+            }
+            std::sort( marker_hy_unum.begin(), marker_hy_unum.end() );
+
+            // 3. Find my rank in the sorted marker list
+            int my_rank = -1;
+            for ( int k = 0; k < (int)marker_hy_unum.size(); ++k )
+            {
+                if ( marker_hy_unum[k].second == wm.self().unum() )
+                { my_rank = k; break; }
+            }
+
+            // 4. My assigned threat is threats[my_rank] (if it exists)
+            const PlayerObject * mark_target = nullptr;
+            if ( my_rank >= 0 && my_rank < (int)threats.size() )
+            {
+                const PlayerObject * cand = threats[my_rank];
+                // Home-deviation constraint: con balón en nuestra mitad se
+                // amplía (13m) — las marcas del área importan más que la forma
+                const double max_home_dev = ball_our_half ? 13.0 : 8.0;
+                if ( home_pos.isValid() )
+                {
+                    Vector2D opp_to_goal = our_goal - cand->pos();
+                    double len = opp_to_goal.r();
+                    Vector2D mark_pt = ( len > 0.1 )
+                        ? cand->pos() + opp_to_goal * ( 0.9 / len )
+                        : cand->pos();
+                    if ( home_pos.dist( mark_pt ) <= max_home_dev )
+                        mark_target = cand;
+                }
+                else
+                {
+                    mark_target = cand;
+                }
+            }
+
+            if ( mark_target )
+            {
+                Vector2D opp_to_goal = our_goal - mark_target->pos();
+                double len = opp_to_goal.r();
+                Vector2D mark_pos = ( len > 0.1 )
+                    ? mark_target->pos() + opp_to_goal * ( 0.9 / len )
+                    : mark_target->pos();
+                mark_pos.x = std::max( -SP.pitchHalfLength() + 1.0,
+                             std::min(  SP.pitchHalfLength() - 1.0, mark_pos.x ) );
+                mark_pos.y = std::max( -SP.pitchHalfWidth()  + 1.0,
+                             std::min(  SP.pitchHalfWidth()  - 1.0, mark_pos.y ) );
+
+                agent->debugClient().addMessage( "SetPlayMark%d", mark_target->unum() );
+                dlog.addText( Logger::TEAM,
+                              __FILE__": SetPlayMark rank=%d opp=%d (%.1f,%.1f)->(%.1f,%.1f)",
+                              my_rank, mark_target->unum(),
+                              mark_target->pos().x, mark_target->pos().y,
+                              mark_pos.x, mark_pos.y );
+
+                double dash_power = Bhv_SetPlay::get_set_play_dash_power( agent );
+                if ( ! Body_GoToPoint( mark_pos, 0.6, dash_power ).execute( agent ) )
+                    Body_TurnToAngle( ( mark_target->pos() - wm.self().pos() ).th() ).execute( agent );
+                agent->setNeckAction( new Neck_TurnToBall() );
+                return;
+            }
+        }
+    }
+    // ── End Set Play Marking ──
 
     Vector2D target_point = Strategy::i().getPosition( wm.self().unum() );
 

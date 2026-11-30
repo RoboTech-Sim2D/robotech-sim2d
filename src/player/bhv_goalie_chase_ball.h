@@ -40,7 +40,7 @@ public:
     bool execute( rcsc::PlayerAgent * agent );
 
     static
-    bool is_ball_chase_situation( const rcsc::PlayerAgent * agent );
+    bool is_ball_chase_situation( rcsc::PlayerAgent * agent );
     static
     bool is_ball_shoot_moving( const rcsc::PlayerAgent * agent );
 
