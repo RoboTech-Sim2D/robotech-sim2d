@@ -1,0 +1,32 @@
+diff --git a/src/player/strategy.cpp b/src/player/strategy.cpp
+index ffc967a..ad20c84 100644
+--- a/src/player/strategy.cpp
++++ b/src/player/strategy.cpp
+@@ -802,8 +802,12 @@ Strategy::updatePosition( const WorldModel & wm )
+                         std::vector<Vector2D> OffsideSegm_cont;
+                         std::vector<Vector2D> OffsideSegm_tmpcont;
+ 
+-                        Vector2D y1( wm.offsideLineX(), -34.0);
+-                        Vector2D y2( wm.offsideLineX(), 34.0);
++                        // P03: margen de 0.8m bajo la linea: los huecos se
++                        // calculaban SOBRE la linea de offside y, con ruido de
++                        // vision, el delantero quedaba en fuera de juego.
++                        const double vor_line_x = wm.offsideLineX() - 0.8;
++                        Vector2D y1( vor_line_x, -34.0);
++                        Vector2D y2( vor_line_x, 34.0);
+ 
+                         if (wm.ball().pos().x > 25.0)
+                         {
+@@ -925,8 +929,11 @@ Strategy::updatePosition( const WorldModel & wm )
+                             if (OffsideSegm_cont.size() > 1)
+                                 third_pt = OffsideSegm_cont[OffsideSegm_cont.size() - 1];
+ 
++                            // P03: con 3 huecos el indice [2] coincidia con
++                            // third_pt (= ultimo) -> dos delanteros al MISMO
++                            // punto y el hueco [1] vacio. Con >=4 se conserva [2].
+                             if (OffsideSegm_cont.size() > 2)
+-                                mid_pt = OffsideSegm_cont[2];
++                                mid_pt = OffsideSegm_cont[ OffsideSegm_cont.size() == 3 ? 1 : 2 ];
+ 
+                             // P1 (2026-07-03): reservar SEGUNDO PALO/centro en
+                             // la asignación profunda. Los huecos salen ordenados
