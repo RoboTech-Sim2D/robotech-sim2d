@@ -18,12 +18,12 @@ git apply docs/propuestas_jugadas/P01_*.patch           # aplicar
 git apply -R docs/propuestas_jugadas/P01_*.patch        # revertir si no pasa
 ```
 
-- Los 7 aplican **independientes** sobre HEAD, en cualquier orden y combinación.
+- Los 10 parches (P01-P09, P11) aplican **independientes** sobre HEAD, en cualquier orden y combinación.
 - **Forma fácil:** `bash scripts/propuestas.sh` abre un menú para aplicar, revertir, compilar, correr la tanda y anotar el resultado en `bitacora_tandas.md`.
 - **Ojo con Windows:** la copia en `C:\ForkRobotech_Juan` tiene los 443 archivos convertidos a CRLF
   (`git status` los marca todos como modificados, pero `git diff --ignore-cr-at-eol` sale vacío).
-  No hagas commit desde Windows así; aplica los parches en la copia de Linux o corre
-  `git config core.autocrlf input` antes.
+  En Windows corre `git config core.autocrlf true` (el status queda limpio) y nunca uses
+  `git add .`: agrega solo las rutas nuevas. Los parches se aplican en la copia de Linux.
 
 ---
 
@@ -151,3 +151,71 @@ Si `x > 0`, ya pasaron 2 ciclos, el pateador ve el campo y hay un compañero a 4
 
 Si una tanda no pasa el gate: `git apply -R` y siguiente. P06 también se apaga con
 `kUseCornerPlay = false` sin revertir el parche.
+
+---
+
+## 5. Medios ofensivos (7 y 8) — P08, P09, P11
+
+### Diagnóstico
+- `role_offensive_half.cpp` es delgado: con balón → planificador común; sin balón → `bhv_basic_move.cpp`.
+- **FwdRun pisaba O1**: con iniciativa y balón en x>5 mandaba a 7 y 8 a la línea de offside (y=±8).
+  Las condiciones de O1 siempre lo disparan → las casillas O1 de los medios (borde del área para
+  el cutback y half-space de apoyo) solo se usaban con stamina <45 %.
+- **Evaluador**: el diagrama de Voronoi se armaba con el WorldModel *actual* pero se recalculaba en
+  cada nodo de la búsqueda (~250 por ciclo) → mismo cálculo 250 veces. Es la causa de que subir el
+  tope de evaluaciones diera picos de 124-160 ms (O5, jul-2026).
+
+### P08 — Voronoi una vez por ciclo (`sample_field_evaluator.cpp`)
+Cache por ciclo de los huecos y su puntuación; por nodo solo se filtran con la posición simulada
+del balón. Mismo orden de recorrido y mismas comparaciones → **mismas decisiones**, menos CPU.
+**No se ve en la cancha**; su valor es habilitar P11. Gate: sin crash, GA/GF en rango histórico,
+`slow_actions.csv` con menos picos.
+
+### P09 — Los medios respetan O1 (`bhv_basic_move.cpp`) — **visible**
+Con O1 activa (misma condición que `Strategy::updatePosition`), 7 y 8 no hacen FwdRun ni scape
+Voronoi: van a su casilla O1. El medio del lado débil (borde del área) **pide el pase**
+(`PassRequestMessage`) cuando el portador está en x>25. El unmark sigue activo (orbita la casilla).
+Qué ver: en ataque por banda, un medio esperando en la media luna y otro de apoyo en el half-space
+en lugar de dos medios metidos en el área. Gate: toques profundos centrales ↑ (`central_support.py`),
+remates ↑, GA no peor.
+
+### P11 — Tope de evaluaciones 250 → 350 (`planner/action_chain_graph.cpp`)
+**Solo junto con P08.** El planificador considera ~40 % más jugadas por decisión. Riesgo: picos de
+CPU → acciones perdidas. Gate: `slow_actions.csv` sin picos >70 ms en juego; remates ↑. Si hay
+picos, revertir P11 y dejar P08.
+
+### Orden sugerido
+`P08` (tanda neutral) → `P09` → `P08+P11`. Para solo *ver* el efecto: aplicar los tres.
+
+---
+
+## 6. Alineaciones y entrenamiento
+
+### Alineaciones (`jugar.sh` → `k`)
+Generadas desde la oficial con `python3 scripts/generar_alineaciones.py` en
+`src/formations-alineaciones/<nombre>/` y cargadas con `start.sh -f`. La oficial no se toca.
+
+| Nombre | Idea | Archivos que cambia |
+|---|---|---|
+| Alineación de Bandas | Extremos pegados a la cal y altos, laterales carrileros, medios al half-space | normal, offense, saque inicial |
+| Tridente MSN | Barça 2014-17: Messi (10) por dentro, Suárez (11) de 9, Neymar (9) abierto, Alves (5) arriba, Rakitić (8) cubre | normal, offense, saque inicial |
+| Alineación de Contraataque | Bloque bajo compacto + 3 salidas arriba (4-3-3 bajo, no 4-4-2) | normal, offense, defense, saque inicial |
+
+En ataque por banda la táctica O1 (strategy.cpp) sigue recolocando a 6-11: la diferencia entre
+alineaciones se nota más en salida, medio campo, defensa y saque inicial.
+
+### Entrenamiento del Tridente MSN (`jugar.sh` → `l`, o `scripts/entrenar_alineacion.py`)
+Búsqueda por prueba y error sobre 7 perillas (`messi_in`, `messi_drop`, `suarez_push`,
+`neymar_width`, `alves_push`, `rakitic_cover`, `busquets_drop`):
+1. Cada ronda: la mejor variante + N variantes aleatorias en un radio que se cierra (45 % → 28 % → 16 % del rango).
+2. Cada variante juega partidos en modo rápido contra HELIOS-base, alternando lados.
+3. Puntos por partido = diferencia de goles + 0.1 × (remates a favor − en contra), leídos del `.rcg`.
+4. **Validación**: la mejor y la actual juegan 10 partidos más cada una. Solo si la mejor gana se
+   guarda en `src/formations-alineaciones/msn.params.json` y se regenera el MSN.
+
+- Rápido (`--rapido`): medio tiempo 150, 3 rondas × 7 variantes × 3 partidos + 20 ≈ 83 partidos.
+- Completo: medio tiempo 300, 3 × 9 × 4 + 20 ≈ 128 partidos.
+- Resultados: `~/rc/logs/entrenamiento/msn_<fecha>/` (`resumen.txt`, `resultados.csv`, replays).
+- Deshacer: `python3 scripts/entrenar_alineacion.py --restablecer` (deja respaldo `.bak`).
+- Ojo: con pocos partidos hay mucho ruido; una "adopción" es una señal, no una prueba. Confirmar
+  con una tanda o con `run_ab_vs_opponent.sh` antes de usarla en competencia.

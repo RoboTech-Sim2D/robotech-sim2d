@@ -29,6 +29,27 @@ HALF=300          # medio tiempo en ciclos/10 (300 = partido completo de 6000)
 SYNCH=false       # false = tiempo real (para ver); true = rápido
 LADO=izq          # de qué lado juega RoboTech
 
+# ---- alineaciones (inciso k) ----------------------------------------------
+# Se generan con: python3 scripts/generar_alineaciones.py
+ALIN_DIR="$REPO/src/formations-alineaciones"
+ALIN_FILE="$HOME/.robotech_alineacion"     # recuerda la última elegida
+ALIN_NOMBRES=( "oficial" "bandas" "msn" "contraataque" )
+ALIN_TITULOS=( "Alineación Oficial" "Alineación de Bandas" "Tridente MSN" "Alineación de Contraataque" )
+ALINEACION=$(cat "$ALIN_FILE" 2>/dev/null || echo oficial)
+
+titulo_alineacion() {   # $1 = nombre corto
+  local i extra=""
+  [ "$1" = msn ] && [ -f "$ALIN_DIR/msn.params.json" ] && extra=" (entrenada)"
+  for i in "${!ALIN_NOMBRES[@]}"; do
+    [ "${ALIN_NOMBRES[$i]}" = "$1" ] && { echo "${ALIN_TITULOS[$i]}$extra"; return; }
+  done; echo "$1"
+}
+
+flag_alineacion() {     # imprime "-f DIR" o nada si es la oficial
+  [ "$1" = oficial ] && return
+  echo "-f $ALIN_DIR/$1"
+}
+
 # name | runtime | dir | launcher | argstyle   (misma tabla que collect_logs.sh)
 OPPONENTS=(
   "HELIOS-base|native|$BT/helios-base-support-v18/src|./start.sh|hp"
@@ -53,15 +74,18 @@ info()  { echo "${B}» $*${N}"; }
 
 # ---- estado ----------------------------------------------------------------
 corriendo() { pgrep -f "$1" >/dev/null 2>&1; }
+servidor_on() { pgrep -x rcssserver >/dev/null 2>&1; }
+monitor_on()  { pgrep -x rcssmonitor >/dev/null 2>&1; }
 
 estado() {
   local s m t r
-  s=$(corriendo "rcssserver" && echo "${G}encendido${N}" || echo "${Y}apagado${N}")
-  m=$(corriendo "rcssmonitor" && echo "${G}abierto${N}" || echo "${Y}cerrado${N}")
+  s=$(servidor_on && echo "${G}encendido${N}" || echo "${Y}apagado${N}")
+  m=$(monitor_on && echo "${G}abierto${N}" || echo "${Y}cerrado${N}")
   t=$(pgrep -fc "$OURBIN/sample_player" 2>/dev/null); t=${t:-0}
   r=$($DOCKER_Q ps -q -f name=rt_opp 2>/dev/null | grep -q . && echo "${G}docker activo${N}" || echo "-")
   echo "  Servidor: $s   Monitor: $m   Jugadores RoboTech: ${W}$t${N}   Rival docker: $r"
   echo "  Opciones: medio tiempo=${W}$HALF${N}  modo=${W}$([ "$SYNCH" = true ] && echo rápido || echo 'tiempo real')${N}  lado RoboTech=${W}$LADO${N}"
+  echo "  Alineación RoboTech: ${W}$(titulo_alineacion "$ALINEACION")${N}"
 }
 
 check_basico() {
@@ -103,13 +127,13 @@ detener_todo() {
     IFS='|' read -r name rt dir _ _ <<< "$row"
     [ "$rt" = native ] && pkill -f "$dir/" 2>/dev/null
   done
-  pkill -x rcssserver 2>/dev/null; pkill -f "(^|/)rcssserver( |$)" 2>/dev/null
+  pkill -x rcssserver 2>/dev/null
   [ -n "$SRV" ] && pkill -f "$SRV" 2>/dev/null
   sleep 1
 }
 
 arrancar_servidor() {
-  if corriendo "rcssserver"; then
+  if servidor_on; then
     info "Ya hay un servidor encendido; lo reinicio para el partido nuevo."
     detener_todo
   fi
@@ -122,7 +146,7 @@ arrancar_servidor() {
       server::game_log_fixed_name="'$tag'" server::game_log_compression=0 \
       > "$TMP/server.out" 2>&1 &
   sleep 2
-  if corriendo "rcssserver"; then
+  if servidor_on; then
     ok "Servidor encendido (replay: $LOGDIR/$tag.rcg)"
   else
     err "El servidor no arrancó. Mira $TMP/server.out"; return 1
@@ -131,17 +155,47 @@ arrancar_servidor() {
 
 abrir_monitor() {
   [ -n "$MON" ] || { err "rcssmonitor no está instalado o no está en el PATH."; return 1; }
-  if corriendo "rcssmonitor"; then info "El monitor ya está abierto."; return 0; fi
+  if monitor_on; then info "El monitor ya está abierto."; return 0; fi
   "$MON" --server-host localhost --auto-reconnect-mode on --auto-reconnect-wait 2 \
       > "$TMP/monitor.out" 2>&1 &
   sleep 1
   ok "Monitor abierto (se reconecta solo en cada partido)."
 }
 
-lanzar_robotech() {   # $1 = nombre de equipo (default RoboTech)
+lanzar_robotech() {   # $1 = nombre de equipo   $2 = alineación (default: la elegida)
   local nombre="${1:-$OURNAME}"
-  ( cd "$OURBIN" && ./start.sh -h localhost -p 6000 -t "$nombre" > "$TMP/robotech_$nombre.out" 2>&1 )
-  ok "RoboTech conectado como '$nombre'."
+  local alin="${2:-$ALINEACION}"
+  if [ "$alin" != oficial ] && [ ! -d "$ALIN_DIR/$alin" ]; then
+    err "No existe $ALIN_DIR/$alin. Genera las alineaciones: python3 scripts/generar_alineaciones.py"
+    return 1
+  fi
+  # shellcheck disable=SC2046
+  ( cd "$OURBIN" && ./start.sh -h localhost -p 6000 -t "$nombre" $(flag_alineacion "$alin") > "$TMP/robotech_$nombre.out" 2>&1 )
+  ok "RoboTech conectado como '$nombre' con ${W}$(titulo_alineacion "$alin")${N}."
+}
+
+elegir_alineacion() {
+  local letras=(a b c d) i
+  echo
+  echo "${W}  Alineación de RoboTech${N}  (ahora: $(titulo_alineacion "$ALINEACION"))"
+  echo "   a) Alineación Oficial          — la de siempre (formations-dt)"
+  echo "   b) Alineación de Bandas        — extremos abiertos y altos, laterales de carrileros"
+  echo "   c) Tridente MSN                — Messi por dentro, Suárez de 9, Neymar abierto, Alves arriba"
+  echo "   d) Alineación de Contraataque  — bloque bajo y compacto, 3 salidas rápidas arriba"
+  read -r -p "  Inciso: " k
+  for i in "${!letras[@]}"; do
+    if [ "$k" = "${letras[$i]}" ]; then
+      ALINEACION="${ALIN_NOMBRES[$i]}"
+      echo "$ALINEACION" > "$ALIN_FILE"
+      ok "Alineación elegida: $(titulo_alineacion "$ALINEACION"). Se aplica en el próximo partido."
+      if [ "$ALINEACION" != oficial ] && [ ! -d "$ALIN_DIR/$ALINEACION" ]; then
+        info "Aún no está generada; la genero ahora."
+        python3 "$REPO/scripts/generar_alineaciones.py"
+      fi
+      return
+    fi
+  done
+  info "Sin cambios."
 }
 
 lanzar_rival() {   # $1 = fila de OPPONENTS
@@ -211,8 +265,9 @@ partido_vs_nosotros() {
   check_basico || return
   arrancar_servidor || return
   abrir_monitor
-  lanzar_robotech "RoboTech"; sleep 1; lanzar_robotech "RoboTech_B"
-  ok "RoboTech vs RoboTech_B listo. Kick-off en el monitor con ${W}Ctrl+K${N}."
+  lanzar_robotech "RoboTech" || return; sleep 1; lanzar_robotech "RoboTech_B" oficial
+  ok "RoboTech ($(titulo_alineacion "$ALINEACION")) vs RoboTech_B (Alineación Oficial)."
+  echo "   Kick-off en el monitor con ${W}Ctrl+K${N}."
 }
 
 solo_servidor_monitor() {
@@ -223,12 +278,12 @@ solo_servidor_monitor() {
 
 solo_robotech() {
   check_basico || return
-  corriendo "rcssserver" || { err "No hay servidor encendido (usa el inciso c)."; return; }
+  servidor_on || { err "No hay servidor encendido (usa el inciso c)."; return; }
   lanzar_robotech
 }
 
 solo_rival() {
-  corriendo "rcssserver" || { err "No hay servidor encendido (usa el inciso c)."; return; }
+  servidor_on || { err "No hay servidor encendido (usa el inciso c)."; return; }
   local row; row=$(elegir_rival); [ -n "$row" ] || return
   lanzar_rival "$row"
 }
@@ -271,6 +326,36 @@ opciones() {
   esac
 }
 
+entrenar() {
+  local ENT="$REPO/scripts/entrenar_alineacion.py"
+  [ -f "$ENT" ] || { err "Falta $ENT"; return; }
+  echo
+  echo "${W}  Entrenar Tridente MSN contra HELIOS-base${N}  (ahora: $(titulo_alineacion msn))"
+  echo "   a) Entrenamiento rápido    — partidos cortos, ~30-45 min"
+  echo "   b) Entrenamiento completo  — partidos completos, ~1-2 h (ideal de noche)"
+  echo "   c) Ver el resultado del último entrenamiento"
+  echo "   d) Restablecer el MSN de fábrica (deshacer lo entrenado)"
+  read -r -p "  Inciso: " k
+  case "$k" in
+    a|b)
+      if servidor_on; then
+        info "Hay un partido corriendo; lo apago para entrenar."
+        detener_todo; pkill -x rcssmonitor 2>/dev/null
+      fi
+      check_basico || return
+      info "Ctrl+C detiene el entrenamiento. Puedes abrir el monitor (f) en otra terminal para mirar."
+      if [ "$k" = a ]; then python3 "$ENT" --rapido; else python3 "$ENT"; fi
+      ;;
+    c)
+      local ult; ult=$(ls -dt "$HOME"/rc/logs/entrenamiento/msn_*/ 2>/dev/null | head -1)
+      if [ -n "$ult" ] && [ -f "$ult/resumen.txt" ]; then cat "$ult/resumen.txt"
+      else err "Todavía no hay entrenamientos terminados."; fi
+      ;;
+    d) python3 "$ENT" --restablecer ;;
+    *) info "Cancelado." ;;
+  esac
+}
+
 # ---- menú ------------------------------------------------------------------
 while true; do
   clear 2>/dev/null
@@ -287,6 +372,8 @@ while true; do
   echo "  ${W}g)${N} Ver un replay (.rcg)"
   echo "  ${W}h)${N} Compilar RoboTech"
   echo "  ${W}i)${N} Opciones (medio tiempo, modo, lado)"
+  echo "  ${W}k)${N} Elegir alineación (Oficial / Bandas / Tridente MSN / Contraataque)"
+  echo "  ${W}l)${N} Entrenar Tridente MSN (prueba y error contra HELIOS-base)"
   echo "  ${W}j)${N} ${R}Detener todo${N}"
   echo "  ${W}x)${N} Salir"
   echo
@@ -301,10 +388,12 @@ while true; do
     g) ver_replay; pausa;;
     h) compilar; pausa;;
     i) opciones; pausa;;
-    j) detener_todo; pkill -x rcssmonitor 2>/dev/null; pkill -f "(^|/)rcssmonitor( |$)" 2>/dev/null; ok "Todo detenido (servidor, equipos y monitor)."; pausa;;
-    x) if corriendo "rcssserver" || corriendo "$OURBIN/sample_player"; then
+    k) elegir_alineacion; pausa;;
+    l) entrenar; pausa;;
+    j) detener_todo; pkill -x rcssmonitor 2>/dev/null; ok "Todo detenido (servidor, equipos y monitor)."; pausa;;
+    x) if servidor_on || corriendo "$OURBIN/sample_player"; then
          read -r -p "Hay un partido corriendo. ¿Detenerlo antes de salir? (S/n) " r
-         [ "$r" = n ] || { detener_todo; pkill -x rcssmonitor 2>/dev/null; pkill -f "(^|/)rcssmonitor( |$)" 2>/dev/null; }
+         [ "$r" = n ] || { detener_todo; pkill -x rcssmonitor 2>/dev/null; }
        fi
        exit 0;;
   esac
