@@ -61,6 +61,16 @@ OPPONENTS=(
   "FRA-UNIted|docker|$BT/FRA-UNIted|./startlocal.sh|none"
 )
 
+# Rivales de RoboCup 2026 que pasaron la prueba de arranque
+# (scripts/rc26/inventario.py --probar). Formato: nombre|runtime|dir|launcher|argstyle|imagen
+RC26_CONF="${RC26_DIR:-$HOME/rc/teams/rc26}/rivales_rc26.conf"
+if [ -f "$RC26_CONF" ]; then
+  while IFS= read -r linea; do
+    [ -z "$linea" ] || [ "${linea:0:1}" = "#" ] && continue
+    OPPONENTS+=( "RC26:$linea" )
+  done < "$RC26_CONF"
+fi
+
 if [ -t 1 ]; then
   R=$'\e[31m'; G=$'\e[32m'; Y=$'\e[33m'; B=$'\e[34m'; C=$'\e[36m'; W=$'\e[1m'; N=$'\e[0m'
 else
@@ -120,6 +130,9 @@ configurar_cmake() {   # se llama dentro de build/
 }
 
 detener_todo() {
+  if [ -f "$TMP/rival.pgid" ]; then
+    kill -- -"$(cat "$TMP/rival.pgid")" 2>/dev/null; rm -f "$TMP/rival.pgid"
+  fi
   pkill -f "$OURBIN/sample_player" 2>/dev/null
   pkill -f "$OURBIN/sample_coach" 2>/dev/null
   $DOCKER_Q rm -f rt_opp >/dev/null 2>&1
@@ -199,43 +212,60 @@ elegir_alineacion() {
 }
 
 lanzar_rival() {   # $1 = fila de OPPONENTS
-  local name rt dir launch style args=""
-  IFS='|' read -r name rt dir launch style <<< "$1"
+  local name rt dir launch style img args="" cmd
+  IFS='|' read -r name rt dir launch style img <<< "$1"
+  img="${img:-$IMAGE}"
   [ -d "$dir" ] || { err "No existe $dir"; return 1; }
+  # comando que arranca al equipo completo dentro de su carpeta
+  if [ "$style" = ss2d ]; then
+    # formato oficial del torneo (SS2DTR): ./start IP RUTA NUM, un jugador por llamada; 12 = coach
+    cmd='for n in $(seq 1 12); do bash ./start 127.0.0.1 . $n & if [ $n = 1 ]; then sleep 2; else sleep 0.3; fi; done; wait'
+  else
+    [ "$style" = hp ] && args="-h localhost -p 6000"
+    cmd="bash $launch $args"
+  fi
   if [ "$name" = HELIOS-base ] && [ ! -x "$dir/sample_player" ]; then
     err "$name no está compilado (falta $dir/sample_player)."; return 1
   fi
-  [ "$style" = hp ] && args="-h localhost -p 6000"
   if [ "$rt" = native ]; then
-    ( cd "$dir" && $launch $args > "$TMP/rival.out" 2>&1 )
+    # en su propia sesión: así "Detener todo" lo apaga aunque sus procesos
+    # no lleven la ruta del equipo en la línea de comandos
+    # setsid -f: se separa de inmediato; el propio bash anota su PID (= su grupo)
+    ( cd "$dir" && setsid -f bash -c 'echo $$ > "$1"; eval "$2"' _ "$TMP/rival.pgid" "$cmd" \
+        > "$TMP/rival.out" 2>&1 < /dev/null )
   else
     info "$name corre en docker (te puede pedir tu contraseña de sudo)."
     $DOCKER rm -f rt_opp >/dev/null 2>&1
     $DOCKER run -d --rm --name rt_opp --network host \
-        -v "$dir":/team -w /team "$IMAGE" \
-        bash -c "$launch $args; sleep 900" > "$TMP/rival.out" 2>&1 \
+        -v "$dir":/team -w /team "$img" \
+        bash -c "$cmd; sleep 900" > "$TMP/rival.out" 2>&1 \
       || { err "Docker falló. Mira $TMP/rival.out"; return 1; }
   fi
-  ok "$name conectado."
+  ok "${name#RC26:} conectado."
 }
 
 elegir_rival() {   # imprime la fila elegida en stdout
-  local i=1 letras=(a b c d e f g h)
+  local letras=( {a..z} {A..Z} ) vis=() ocultos=0 i row name rt dir nota
+  for row in "${OPPONENTS[@]}"; do
+    IFS='|' read -r name rt dir _ <<< "$row"
+    if [ -d "$dir" ]; then vis+=( "$row" ); else ocultos=$((ocultos + 1)); fi
+  done
   echo >&2
   echo "${W}  ¿Contra quién?${N}" >&2
-  for row in "${OPPONENTS[@]}"; do
-    IFS='|' read -r name rt dir _ _ <<< "$row"
-    local nota=""
-    [ "$rt" = docker ] && nota=" (docker, pide sudo)"
+  [ ${#vis[@]} -gt 0 ] || { err "No tienes ningún rival instalado." >&2; echo ""; return; }
+  for i in "${!vis[@]}"; do
+    [ "$i" -ge ${#letras[@]} ] && break
+    IFS='|' read -r name rt dir _ <<< "${vis[$i]}"
+    nota=""
+    [ "$rt" = docker ] && nota=" (docker)"
     [ "$name" = FRA-UNIted ] && nota=" (docker, SOLO tiempo real)"
-    [ -d "$dir" ] || nota=" ${R}(no instalado)${N}"
-    [ "$name" = HELIOS-base ] && [ -d "$dir" ] && [ ! -x "$dir/sample_player" ] && nota=" ${R}(sin compilar)${N}"
-    echo "   ${letras[$((i-1))]}) $name$nota" >&2
-    i=$((i+1))
+    [ "$name" = HELIOS-base ] && [ ! -x "$dir/sample_player" ] && nota=" ${R}(sin compilar)${N}"
+    echo "   ${letras[$i]}) ${name#RC26:}$nota$( [ "${name#RC26:}" != "$name" ] && echo "  ${C}[RoboCup]${N}")" >&2
   done
+  [ $ocultos -gt 0 ] && echo "   ${C}($ocultos rivales de la tabla no están instalados y no se muestran)${N}" >&2
   read -r -p "  Inciso: " k
-  for idx in "${!OPPONENTS[@]}"; do
-    [ "$k" = "${letras[$idx]}" ] && { echo "${OPPONENTS[$idx]}"; return; }
+  for i in "${!vis[@]}"; do
+    [ "$k" = "${letras[$i]}" ] && { echo "${vis[$i]}"; return; }
   done
   echo ""
 }
@@ -261,12 +291,49 @@ partido_vs_rival() {
   echo "   Si no arranca, en el monitor usa ${W}Ctrl+K${N} (kick-off)."
 }
 
+ALIN_B_FILE="$HOME/.robotech_alineacion_b"   # recuerda la última del rival en práctica
+
+# Una línea del submenú con la columna alineada (cuenta caracteres, no bytes).
+opcion_alin() {   # $1 letra  $2 nombre  $3 descripción
+  local pad=$(( 28 - ${#2} )); [ $pad -lt 1 ] && pad=1
+  printf "   %s) %s%*s— %s\n" "$1" "$2" "$pad" "" "$3"
+}
+
+# Pregunta una de las 4 alineaciones; Enter = $2. Imprime el nombre corto.
+pedir_alineacion() {   # $1 = encabezado   $2 = valor por defecto
+  local letras=(a b c d) i k
+  {
+    echo
+    echo "${W}  $1${N}  (Enter = $(titulo_alineacion "$2"))"
+    opcion_alin a "Alineación Oficial" "la de siempre"
+    opcion_alin b "Alineación de Bandas" "extremos abiertos, laterales carrileros"
+    opcion_alin c "$(titulo_alineacion msn)" "Messi por dentro, Suárez de 9, Neymar abierto"
+    opcion_alin d "Alineación de Contraataque" "bloque bajo, 3 salidas rápidas"
+  } >&2
+  read -r -p "  Inciso: " k
+  for i in "${!letras[@]}"; do
+    [ "$k" = "${letras[$i]}" ] && { echo "${ALIN_NOMBRES[$i]}"; return; }
+  done
+  echo "$2"
+}
+
 partido_vs_nosotros() {
   check_basico || return
+  local def_b alin_b
+  def_b=$(cat "$ALIN_B_FILE" 2>/dev/null || echo oficial)
+  echo
+  echo "  RoboTech juega con: ${W}$(titulo_alineacion "$ALINEACION")${N}  (se cambia con el inciso k)"
+  alin_b=$(pedir_alineacion "¿Contra qué alineación quieres enfrentarte? (RoboTech_B)" "$def_b")
+  echo "$alin_b" > "$ALIN_B_FILE"
+  if [ "$alin_b" != oficial ] && [ ! -d "$ALIN_DIR/$alin_b" ]; then
+    info "Esa alineación aún no está generada; la genero ahora."
+    python3 "$REPO/scripts/generar_alineaciones.py" || return
+  fi
+  [ "$alin_b" = "$ALINEACION" ] && info "Ojo: los dos equipos juegan con la misma alineación (espejo)."
   arrancar_servidor || return
   abrir_monitor
-  lanzar_robotech "RoboTech" || return; sleep 1; lanzar_robotech "RoboTech_B" oficial
-  ok "RoboTech ($(titulo_alineacion "$ALINEACION")) vs RoboTech_B (Alineación Oficial)."
+  lanzar_robotech "RoboTech" || return; sleep 1; lanzar_robotech "RoboTech_B" "$alin_b" || return
+  ok "RoboTech ($(titulo_alineacion "$ALINEACION")) vs RoboTech_B ($(titulo_alineacion "$alin_b"))."
   echo "   Kick-off en el monitor con ${W}Ctrl+K${N}."
 }
 
@@ -330,30 +397,41 @@ entrenar() {
   local ENT="$REPO/scripts/entrenar_alineacion.py"
   [ -f "$ENT" ] || { err "Falta $ENT"; return; }
   echo
-  echo "${W}  Entrenar Tridente MSN contra HELIOS-base${N}  (ahora: $(titulo_alineacion msn))"
-  echo "   a) Entrenamiento rápido    — partidos cortos, ~30-45 min"
-  echo "   b) Entrenamiento completo  — partidos completos, ~1-2 h (ideal de noche)"
-  echo "   c) Ver el resultado del último entrenamiento"
-  echo "   d) Restablecer el MSN de fábrica (deshacer lo entrenado)"
+  echo "${W}  Entrenar el Tridente MSN${N}  (ahora: $(titulo_alineacion msn))"
+  echo "   ${W}Contra HELIOS-base${N}"
+  echo "   a) Rápido    — partidos cortos, ~30-45 min"
+  echo "   b) Completo  — partidos completos, ~1-2 h (ideal de noche)"
+  echo "   ${W}Contra RoboTech mismo (eliges la alineación rival; Enter = Oficial)${N}"
+  echo "   c) Rápido    — partidos cortos, ~30-45 min"
+  echo "   d) Completo  — partidos completos, ~1-2 h"
+  echo "   ${W}Otros${N}"
+  echo "   e) Ver el resultado del último entrenamiento"
+  echo "   f) Restablecer el MSN de fábrica (deshacer lo entrenado)"
   read -r -p "  Inciso: " k
+  local args=() contra
   case "$k" in
-    a|b)
-      if servidor_on; then
-        info "Hay un partido corriendo; lo apago para entrenar."
-        detener_todo; pkill -x rcssmonitor 2>/dev/null
-      fi
-      check_basico || return
-      info "Ctrl+C detiene el entrenamiento. Puedes abrir el monitor (f) en otra terminal para mirar."
-      if [ "$k" = a ]; then python3 "$ENT" --rapido; else python3 "$ENT"; fi
+    a) args=(--rapido) ;;
+    b) args=() ;;
+    c|d)
+      contra=$(pedir_alineacion "¿Contra qué alineación entrena el Tridente MSN? (RoboTech_B)" oficial)
+      [ "$contra" = msn ] && info "Ojo: MSN contra MSN es un espejo; sirve poco para entrenar."
+      args=(--contra "$contra"); [ "$k" = c ] && args+=(--rapido)
       ;;
-    c)
+    e)
       local ult; ult=$(ls -dt "$HOME"/rc/logs/entrenamiento/msn_*/ 2>/dev/null | head -1)
       if [ -n "$ult" ] && [ -f "$ult/resumen.txt" ]; then cat "$ult/resumen.txt"
       else err "Todavía no hay entrenamientos terminados."; fi
-      ;;
-    d) python3 "$ENT" --restablecer ;;
-    *) info "Cancelado." ;;
+      return ;;
+    f) python3 "$ENT" --restablecer; return ;;
+    *) info "Cancelado."; return ;;
   esac
+  if servidor_on; then
+    info "Hay un partido corriendo; lo apago para entrenar."
+    detener_todo; pkill -x rcssmonitor 2>/dev/null
+  fi
+  check_basico || return
+  info "Ctrl+C detiene el entrenamiento. Puedes abrir el monitor (f) en otra terminal para mirar."
+  python3 "$ENT" "${args[@]}"
 }
 
 # ---- menú ------------------------------------------------------------------
@@ -364,7 +442,7 @@ while true; do
   estado
   echo
   echo "  ${W}a)${N} Partido completo: RoboTech vs un rival  (servidor + monitor + equipos)"
-  echo "  ${W}b)${N} Partido de práctica: RoboTech vs RoboTech"
+  echo "  ${W}b)${N} Partido de práctica: RoboTech vs RoboTech (eliges la alineación rival)"
   echo "  ${W}c)${N} Solo servidor + monitor"
   echo "  ${W}d)${N} Conectar solo a RoboTech"
   echo "  ${W}e)${N} Conectar solo a un rival"
@@ -373,7 +451,7 @@ while true; do
   echo "  ${W}h)${N} Compilar RoboTech"
   echo "  ${W}i)${N} Opciones (medio tiempo, modo, lado)"
   echo "  ${W}k)${N} Elegir alineación (Oficial / Bandas / Tridente MSN / Contraataque)"
-  echo "  ${W}l)${N} Entrenar Tridente MSN (prueba y error contra HELIOS-base)"
+  echo "  ${W}l)${N} Entrenar Tridente MSN (contra HELIOS-base o contra RoboTech mismo)"
   echo "  ${W}j)${N} ${R}Detener todo${N}"
   echo "  ${W}x)${N} Salir"
   echo

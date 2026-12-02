@@ -15,8 +15,14 @@ src/formations-alineaciones/msn.params.json y se regenera la alineación).
 Con pocos partidos el resultado es ruidoso: la validación evita adoptar una
 "mejora" que fue suerte.
 
+Rival (--contra):
+    helios        HELIOS-base (por defecto)
+    oficial       RoboTech consigo mismo con la Alineación Oficial
+    bandas | msn | contraataque   RoboTech con esa alineación
+
 Uso:
     python3 scripts/entrenar_alineacion.py            # completo (~1-2 h)
+    python3 scripts/entrenar_alineacion.py --contra oficial   # MSN vs la oficial
     python3 scripts/entrenar_alineacion.py --rapido   # medio tiempo corto (~30-45 min)
     python3 scripts/entrenar_alineacion.py --restablecer   # vuelve a fábrica
 
@@ -43,6 +49,7 @@ import generar_alineaciones as gen  # noqa: E402
 
 OURBIN = os.path.join(REPO, "build", "bin")
 OURNAME = "RoboTech"
+RIVAL_ROBOTECH = "RoboTech_B"   # nombre del rival cuando entrenamos contra nosotros
 PARAMS_FILE = os.path.join(gen.OUT, "msn.params.json")
 
 # Perillas que se entrenan (las demás quedan como estén) y su rango permitido
@@ -88,8 +95,9 @@ def analizar_rcg(path):
             if side is None:
                 m = TEAM_RE.match(line)
                 if m:
-                    side = "r" if m.group(2).startswith(OURNAME) and \
-                        not m.group(1).startswith(OURNAME) else "l"
+                    # nombre EXACTO: en el auto-entrenamiento el rival
+                    # se llama RoboTech_B, que también empieza con RoboTech
+                    side = "r" if m.group(2) == OURNAME else "l"
                 continue
             if line.startswith("(playmode"):
                 m = PM_RE.match(line)
@@ -126,8 +134,9 @@ def puntuar(r):
 # Partidos
 # --------------------------------------------------------------------------
 class Partidos:
-    def __init__(self, srv, rival_dir, half, outdir):
-        self.srv, self.rival_dir, self.half, self.outdir = srv, rival_dir, half, outdir
+    def __init__(self, srv, rival, half, outdir):
+        """rival = (cwd, args) del comando que lanza al equipo contrario."""
+        self.srv, self.rival, self.half, self.outdir = srv, rival, half, outdir
         self.grupos = []
         self.server = None
         self.duraciones = []
@@ -167,7 +176,7 @@ class Partidos:
         time.sleep(2)
         nuestro = (OURBIN, ["./start.sh", "-h", "localhost", "-p", "6000",
                             "-t", OURNAME, "-f", form_dir])
-        rival = (self.rival_dir, ["./start.sh", "-h", "localhost", "-p", "6000"])
+        rival = self.rival
         orden = [nuestro, rival] if robotech_izq else [rival, nuestro]
         for cwd, args in orden:
             self._lanzar(cwd, args)
@@ -228,8 +237,12 @@ def main():
     ap.add_argument("--variantes", type=int, default=None)
     ap.add_argument("--partidos", type=int, default=None)
     ap.add_argument("--validacion", type=int, default=10)
+    ap.add_argument("--contra", default="helios",
+                    choices=["helios", "oficial", "bandas", "msn", "contraataque"],
+                    help="rival: HELIOS-base o RoboTech con una de sus alineaciones")
     ap.add_argument("--rival-dir", default=os.path.expanduser(
-        "~/rc/teams/base_teams/helios-base-support-v18/src"))
+        "~/rc/teams/base_teams/helios-base-support-v18/src"),
+                    help="carpeta de HELIOS-base (solo con --contra helios)")
     ap.add_argument("--semilla", type=int, default=None)
     ap.add_argument("--restablecer", action="store_true",
                     help="borra las perillas entrenadas y vuelve a fábrica")
@@ -253,18 +266,34 @@ def main():
         print("✘ No encuentro rcssserver"); return 1
     if not os.access(os.path.join(OURBIN, "start.sh"), os.X_OK):
         print("✘ Falta build/bin/start.sh: compila primero"); return 1
-    if not os.access(os.path.join(a.rival_dir, "sample_player"), os.X_OK):
-        print("✘ El rival no está compilado en", a.rival_dir); return 1
+    base_args = ["./start.sh", "-h", "localhost", "-p", "6000"]
+    if a.contra == "helios":
+        if not os.access(os.path.join(a.rival_dir, "sample_player"), os.X_OK):
+            print("✘ El rival no está compilado en", a.rival_dir); return 1
+        rival = (a.rival_dir, base_args)
+        rival_txt = "HELIOS-base"
+    else:
+        rival_args = base_args + ["-t", RIVAL_ROBOTECH]
+        if a.contra != "oficial":
+            rdir = os.path.join(gen.OUT, a.contra)
+            if not os.path.isdir(rdir):
+                gen.build_alineacion(a.contra, rdir)
+            rival_args += ["-f", rdir]
+        rival = (OURBIN, rival_args)
+        rival_txt = "RoboTech_B con %s" % {
+            "oficial": "la Alineación Oficial", "bandas": "la Alineación de Bandas",
+            "msn": "el Tridente MSN actual (espejo)",
+            "contraataque": "la Alineación de Contraataque"}[a.contra]
     if subprocess.run(["pgrep", "-x", "rcssserver"],
                       stdout=subprocess.DEVNULL).returncode == 0:
         print("✘ Hay un rcssserver corriendo. Apágalo (jugar.sh → j) y vuelve a intentar.")
         return 1
 
     stamp = datetime.datetime.now().strftime("%Y%m%d_%H%M%S")
-    root = os.path.expanduser("~/rc/logs/entrenamiento/msn_" + stamp)
+    root = os.path.expanduser("~/rc/logs/entrenamiento/msn_vs_%s_%s" % (a.contra, stamp))
     os.makedirs(root, exist_ok=True)
     rng = random.Random(a.semilla)
-    pj = Partidos(srv, a.rival_dir, half, os.path.join(root, "replays"))
+    pj = Partidos(srv, rival, half, os.path.join(root, "replays"))
 
     def salir(*_):
         print("\n» Detenido. Limpiando procesos…")
@@ -318,7 +347,7 @@ def main():
                 c.nombre, len(c.res), objetivo,
                 r["gf"], r["ga"], r["rf"], r["ra"], pj.eta(total - hechos)))
 
-    print("════ Entrenamiento Tridente MSN vs HELIOS-base ════")
+    print("════ Entrenamiento Tridente MSN vs %s ════" % rival_txt)
     print("Modo: %s  | %d rondas × %d variantes × %d partidos + validación %d×2" % (
         "rápido (medio tiempo 150)" if a.rapido else "completo",
         rondas, variantes, partidos, a.validacion))
@@ -354,8 +383,8 @@ def main():
     adoptar = (val_mejor.media() > base.media()
                and mejor.params != actual)
     lineas = [
-        "Entrenamiento Tridente MSN — " + stamp,
-        "Rival: " + a.rival_dir,
+        "Entrenamiento Tridente MSN vs %s — %s" % (rival_txt, stamp),
+        "Rival: " + rival_txt,
         "",
         "Validación:",
         "  " + val_mejor.resumen(),

@@ -213,6 +213,10 @@ Búsqueda por prueba y error sobre 7 perillas (`messi_in`, `messi_drop`, `suarez
 4. **Validación**: la mejor y la actual juegan 10 partidos más cada una. Solo si la mejor gana se
    guarda en `src/formations-alineaciones/msn.params.json` y se regenera el MSN.
 
+- Rival (`--contra`): `helios` (HELIOS-base, por defecto) o RoboTech consigo mismo como
+  `RoboTech_B` con `oficial`, `bandas`, `msn` o `contraataque`. En el menú: `l` → `c`/`d`
+  (Enter = Oficial). Ojo: una adopción contra RoboTech reemplaza a la entrenada contra HELIOS
+  (hay un solo `msn.params.json`; el anterior queda en `.bak`).
 - Rápido (`--rapido`): medio tiempo 150, 3 rondas × 7 variantes × 3 partidos + 20 ≈ 83 partidos.
 - Completo: medio tiempo 300, 3 × 9 × 4 + 20 ≈ 128 partidos.
 - Resultados: `~/rc/logs/entrenamiento/msn_<fecha>/` (`resumen.txt`, `resultados.csv`, replays).
