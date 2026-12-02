@@ -162,6 +162,146 @@ static double dnn_evaluate( const PredictState & state, const WorldModel & wm )
 
 
 /*-------------------------------------------------------------------*/
+// P08: cache por ciclo de los huecos Voronoi del evaluador.
+namespace {
+
+struct ScoredHole {
+    Vector2D pos;
+    double score;
+};
+
+struct VoronoiHoleCache {
+    GameTime time;
+    int unum;
+    bool valid;
+    std::vector< ScoredHole > vertices;        // 1er lazo original
+    std::vector< ScoredHole > offside_points;  // 2o lazo original
+    VoronoiHoleCache() : time( -1, 0 ), unum( -1 ), valid( false ) { }
+};
+
+// Puntuacion de un hueco: identica a vscore / vscore2 del codigo original.
+double
+hole_score( const WorldModel & wm,
+            const Vector2D & p )
+{
+    double min_dist = 1000.0;
+    double our_dist = 1000.0;
+    for ( auto of = wm.opponentsFromSelf().begin();
+          of != wm.opponentsFromSelf().end();
+          ++of )
+    {
+        Vector2D tmp = (*of)->pos() - p;
+        if ( min_dist > tmp.length() )
+            min_dist = tmp.length();
+    }
+    for ( auto of = wm.teammatesFromSelf().begin();
+          of != wm.teammatesFromSelf().end();
+          ++of )
+    {
+        if ( (*of)->pos().x > wm.offsideLineX() + 1.0 ) continue;
+        Vector2D tmp = (*of)->pos() - p;
+        if ( our_dist > tmp.length() )
+            our_dist = tmp.length();
+    }
+    Vector2D tmp = wm.self().pos() - p;
+    if ( wm.self().pos().x < p.x && tmp.length() > 7.0 && our_dist > tmp.length() )
+        our_dist = tmp.length();
+
+    double vscore = min_dist - our_dist;
+    if ( p.x > 30.0 )
+        vscore -= std::max( 0.0, p.absY() - 8.0 ) * 0.5;
+    return vscore;
+}
+
+const VoronoiHoleCache &
+voronoi_hole_cache( const WorldModel & wm )
+{
+    static VoronoiHoleCache c;
+    if ( c.valid
+         && c.time == wm.time()
+         && c.unum == wm.self().unum() )
+    {
+        return c;
+    }
+
+    c.vertices.clear();
+    c.offside_points.clear();
+
+    VoronoiDiagram vd;
+    for ( auto o = wm.opponentsFromSelf().begin();
+          o != wm.opponentsFromSelf().end();
+          ++o )
+    {
+        vd.addPoint( (*o)->pos() );
+    }
+    vd.compute();
+
+    for ( VoronoiDiagram::Vector2DCont::const_iterator p = vd.vertices().begin(),
+              end = vd.vertices().end();
+          p != end;
+          ++p )
+    {
+        if ( (*p).x > 52.5 || fabs( (*p).y ) > 34.0 ) continue;
+        c.vertices.push_back( ScoredHole{ *p, hole_score( wm, *p ) } );
+    }
+
+    Vector2D y1( wm.offsideLineX(), -34.0 );
+    Vector2D y2( wm.offsideLineX(), 34.0 );
+    Vector2D z1( wm.offsideLineX(), -34.0 );
+    Vector2D z2( wm.offsideLineX(), 34.0 );
+    if ( wm.ball().pos().x > 25.0 )
+    {
+        if ( wm.ball().pos().y < 0.0 ) y2.y = 20.0;
+        if ( wm.ball().pos().y > 0.0 ) y1.y = -20.0;
+    }
+    if ( wm.ball().pos().x > 36.0 )
+    {
+        if ( wm.ball().pos().y < 0.0 ) y2.y = 8.0;
+        if ( wm.ball().pos().y > 0.0 ) y1.y = -8.0;
+    }
+    z1.x = y1.x + 6.0;
+    if ( z1.x > 52.5 ) z1.x = 52.0;
+    z2.x = y2.x + 6.0;
+    if ( z2.x > 52.5 ) z2.x = 52.0;
+    z1.y = y1.y;
+    z2.y = y2.y;
+
+    Line2D offsideLine( y1, y2 );
+    Line2D forwardLine( z1, z2 );
+
+    std::vector< Vector2D > pts;
+    for ( VoronoiDiagram::Segment2DCont::const_iterator p = vd.segments().begin(),
+              end = vd.segments().end();
+          p != end;
+          ++p )
+    {
+        Vector2D si = (*p).intersection( offsideLine );
+        Vector2D fi = (*p).intersection( forwardLine );
+        if ( si.isValid() && fabs( si.y ) < 34.0 && fabs( si.x ) < 52.5 )
+        {
+            pts.push_back( si );
+        }
+        if ( fi.isValid() && fabs( fi.y ) < 34.0 && fabs( fi.x ) < 52.5
+             && wm.ball().pos().x < 37.0 )
+        {
+            pts.push_back( fi );
+        }
+    }
+    for ( const Vector2D & p : pts )
+    {
+        if ( p.x > 52.5 || fabs( p.y ) > 34.0 ) continue;
+        c.offside_points.push_back( ScoredHole{ p, hole_score( wm, p ) } );
+    }
+
+    c.time = wm.time();
+    c.unum = wm.self().unum();
+    c.valid = true;
+    return c;
+}
+
+} // end noname namespace (P08)
+
+/*-------------------------------------------------------------------*/
 /*!
 
  */
@@ -469,193 +609,40 @@ evaluate_state( const PredictState & state, const rcsc::WorldModel & wm )
 
 		if ( wm.ball().pos().x < 35.0 &&  state.ball().pos().x > -15.0 )
 		{
-                       VoronoiDiagram vd;
-
-                        std::vector<Vector2D> vd_cont;
-                        for ( auto o = wm.opponentsFromSelf().begin();
-                                o != wm.opponentsFromSelf().end();
-                                ++o )
-                        {
-                                   vd.addPoint((*o)->pos());
-                        }
-
-                        vd.compute();
-
-
-			    double max_dist = -1000.0;
-
-                            // En zona media exigir progresión: los huecos de Voronoi
-                            // laterales/atrasados alimentaban la circulación sin profundidad.
-                            double min_vertex_x = state.ball().pos().x - 5.0;
-                            if ( state.ball().pos().x > -10.0
-                                 && state.ball().pos().x < 25.0 )
-                            {
-                                min_vertex_x = state.ball().pos().x + 2.0;
-                            }
-
-                            for ( VoronoiDiagram::Vector2DCont::const_iterator p = vd.vertices().begin(),
-                                      end = vd.vertices().end();
-                                          p != end;
-                                          ++p )
-                            {
-						if ( (*p).x < min_vertex_x || (*p).x > 52.5 || fabs((*p).y) > 34.0 )
-							continue;
-
-						if ( ( (*p) - state.ball().pos() ).length() > 34.0 )
-							continue;
-
-						double min_dist = 1000.0;
-						double our_dist = 1000.0;
-
-                                                for ( auto of = wm.opponentsFromSelf().begin();
-                                                        of != wm.opponentsFromSelf().end();
-                                                        ++of )
-                                                {
-                                                        Vector2D tmp = (*of)->pos() - (*p);
-                                                        if ( min_dist > tmp.length() )
-                                                                min_dist = tmp.length();
-                                                }
-
-                                                for ( auto of = wm.teammatesFromSelf().begin();
-                                                        of != wm.teammatesFromSelf().end();
-                                                        ++of )
-                                                {
-							if ((*of)->pos().x > wm.offsideLineX() + 1.0) continue;
-                                                        Vector2D tmp = (*of)->pos() - (*p);
-                                                        if ( our_dist > tmp.length() )
-                                                                our_dist = tmp.length();
-                                                }
-
-						Vector2D tmp = wm.self().pos() - (*p); 
-						if ( wm.self().pos().x < (*p).x && tmp.length() > 7.0 && our_dist > tmp.length() )
-                                                        our_dist = tmp.length();
-
-					// #4 Sesgo de centralidad en zona profunda: en x>30 un hueco de
-					// Voronoi pegado a la banda alimenta el "túnel lateral" (centros
-					// muertos). A igualdad de espacio, preferir el hueco más central
-					// (half-space / punto de penalti) restando un término por |y|.
-					// No afecta la zona media (x<=30), donde abrir a banda sí sirve.
-					double vscore = min_dist - our_dist;
-					if ( (*p).x > 30.0 )
-						vscore -= std::max( 0.0, (*p).absY() - 8.0 ) * 0.5;
-
-					if (max_dist < vscore )
-					{
-						max_dist = vscore;
-						best_point = (*p);
-					}
-
-			    }
-
-                        std::vector<Vector2D> OffsideSegm_cont;
-                        std::vector<Vector2D> OffsideSegm_tmpcont;
-
-                        Vector2D y1( wm.offsideLineX(), -34.0);
-                        Vector2D y2( wm.offsideLineX(), 34.0);
-
-                        Vector2D z1( wm.offsideLineX(), -34.0);
-                        Vector2D z2( wm.offsideLineX(), 34.0);
-
-                        if (wm.ball().pos().x > 25.0)
-                        {
-                                if (wm.ball().pos().y < 0.0)
-                                        y2.y = 20.0;
-                                if (wm.ball().pos().y > 0.0)
-                                        y1.y = -20.0;
-                        }
-                        if (wm.ball().pos().x > 36.0)
-                        {
-                                if (wm.ball().pos().y < 0.0)
-                                        y2.y = 8.0;
-                                if (wm.ball().pos().y > 0.0)
-                                        y1.y = -8.0;
-                        }
-
-                                z1.x = y1.x + 6.0;
-				if (z1.x > 52.5)
-					z1.x = 52.0;
-
-                                z2.x = y2.x + 6.0;
-				if (z2.x > 52.5)
-					z2.x = 52.0;
-
-                                z1.y = y1.y;
-                                z2.y = y2.y;
-
-
-                        Line2D offsideLine (y1, y2);
-                        Line2D forwardLine (z1, z2);
-
-                            for ( VoronoiDiagram::Segment2DCont::const_iterator p = vd.segments().begin(),
-                                      end = vd.segments().end();
-                                          p != end;
-                                          ++p )
-                            {
-                                Vector2D si = (*p).intersection( offsideLine );
-                                Vector2D fi = (*p).intersection( forwardLine );
-                                if (si.isValid() && fabs(si.y) < 34.0 && fabs(si.x) < 52.5)
-                                {
-                                        OffsideSegm_tmpcont.push_back(si);
-                                }
-                                if (fi.isValid() && fabs(fi.y) < 34.0 && fabs(fi.x) < 52.5 && wm.ball().pos().x < 37.0)
-                                {
-                                        OffsideSegm_tmpcont.push_back(fi);
-                                }
-                            }
-
-                            for ( std::vector<Vector2D>::iterator p = OffsideSegm_tmpcont.begin(),
-                                      end = OffsideSegm_tmpcont.end();
-                                          p != end;
-                                          ++p )
-                            {
-
-						if ( (*p).x < state.ball().pos().x - 25.0 || (*p).x > 52.5 || fabs((*p).y) > 34.0 )
-							continue;
-
-						if ( ( (*p) - state.ball().pos() ).length() > 34.0 )
-							continue;
-
-
-						double min_dist = 1000.0;
-						double our_dist = 1000.0;
-
-                                                for ( auto of = wm.opponentsFromSelf().begin();
-                                                        of != wm.opponentsFromSelf().end();
-                                                        ++of )
-                                                {
-                                                        Vector2D tmp = (*of)->pos() - (*p);
-                                                        if ( min_dist > tmp.length() )
-                                                                min_dist = tmp.length();
-                                                }
-
-                                                for ( auto  of = wm.teammatesFromSelf().begin();
-                                                        of != wm.teammatesFromSelf().end();
-                                                        ++of )
-                                                {
-							if ((*of)->pos().x > wm.offsideLineX() + 1.0) continue;
-                                                        Vector2D tmp = (*of)->pos() - (*p);
-                                                        if ( our_dist > tmp.length() )
-                                                                our_dist = tmp.length();
-                                                }
-
-						Vector2D tmp = wm.self().pos() - (*p);
-						if ( wm.self().pos().x < (*p).x && tmp.length() > 7.0 && our_dist > tmp.length() )
-                                                        our_dist = tmp.length();
-
-
-					// O3 (2026-07-05): mismo sesgo de centralidad que el 1er
-					// lazo (L515-517) — este 2º lazo (puntos sobre la línea de
-					// offside) seguía premiando el hueco de la esquina.
-					double vscore2 = min_dist - our_dist;
-					if ( (*p).x > 30.0 )
-						vscore2 -= std::max( 0.0, (*p).absY() - 8.0 ) * 0.5;
-
-					if (max_dist < vscore2 )
-					{
-						max_dist = vscore2;
-						best_point = (*p);
-					}
-			    }
+			// P08: los huecos Voronoi y su puntuacion dependen SOLO del
+			// WorldModel actual (rivales, companeros, self, linea de offside),
+			// no del estado simulado. Antes se recalculaban en CADA uno de los
+			// ~250 nodos de la busqueda; ahora se calculan una vez por ciclo y
+			// por nodo solo se filtran con la posicion simulada del balon.
+			// Mismo orden de recorrido y mismas comparaciones -> mismo best_point.
+			const VoronoiHoleCache & cache = voronoi_hole_cache( wm );
+			double max_dist = -1000.0;
+			double min_vertex_x = state.ball().pos().x - 5.0;
+			if ( state.ball().pos().x > -10.0
+			     && state.ball().pos().x < 25.0 )
+			{
+				min_vertex_x = state.ball().pos().x + 2.0;
+			}
+			for ( const ScoredHole & h : cache.vertices )
+			{
+				if ( h.pos.x < min_vertex_x ) continue;
+				if ( ( h.pos - state.ball().pos() ).length() > 34.0 ) continue;
+				if ( max_dist < h.score )
+				{
+					max_dist = h.score;
+					best_point = h.pos;
+				}
+			}
+			for ( const ScoredHole & h : cache.offside_points )
+			{
+				if ( h.pos.x < state.ball().pos().x - 25.0 ) continue;
+				if ( ( h.pos - state.ball().pos() ).length() > 34.0 ) continue;
+				if ( max_dist < h.score )
+				{
+					max_dist = h.score;
+					best_point = h.pos;
+				}
+			}
 		}
 	}
 

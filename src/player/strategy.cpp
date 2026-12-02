@@ -802,8 +802,12 @@ Strategy::updatePosition( const WorldModel & wm )
                         std::vector<Vector2D> OffsideSegm_cont;
                         std::vector<Vector2D> OffsideSegm_tmpcont;
 
-                        Vector2D y1( wm.offsideLineX(), -34.0);
-                        Vector2D y2( wm.offsideLineX(), 34.0);
+                        // P03: margen de 0.8m bajo la linea: los huecos se
+                        // calculaban SOBRE la linea de offside y, con ruido de
+                        // vision, el delantero quedaba en fuera de juego.
+                        const double vor_line_x = wm.offsideLineX() - 0.8;
+                        Vector2D y1( vor_line_x, -34.0);
+                        Vector2D y2( vor_line_x, 34.0);
 
                         if (wm.ball().pos().x > 25.0)
                         {
@@ -925,8 +929,11 @@ Strategy::updatePosition( const WorldModel & wm )
                             if (OffsideSegm_cont.size() > 1)
                                 third_pt = OffsideSegm_cont[OffsideSegm_cont.size() - 1];
 
+                            // P03: con 3 huecos el indice [2] coincidia con
+                            // third_pt (= ultimo) -> dos delanteros al MISMO
+                            // punto y el hueco [1] vacio. Con >=4 se conserva [2].
                             if (OffsideSegm_cont.size() > 2)
-                                mid_pt = OffsideSegm_cont[2];
+                                mid_pt = OffsideSegm_cont[ OffsideSegm_cont.size() == 3 ? 1 : 2 ];
 
                             // P1 (2026-07-03): reservar SEGUNDO PALO/centro en
                             // la asignación profunda. Los huecos salen ordenados
@@ -1132,9 +1139,17 @@ Strategy::updatePosition( const WorldModel & wm )
                 if (fabs(wm.ball().pos().y) > wing_y)
                     if (!indFK && !dirFK && !cornerK && !kickin)
                     {
-                        M_positions[9 - 1].x = wm.offsideLineX() + wm.ball().vel().x;
-                        M_positions[10 - 1].x = wm.offsideLineX() + wm.ball().vel().x;
-                        M_positions[11 - 1].x = wm.offsideLineX() + wm.ball().vel().x;
+                        // P04: antes x = offside + vel.x SIN tope -> con el
+                        // balon avanzando los 3 puntas quedaban por delante de
+                        // la linea (esto se aplica DESPUES del clamp a max_x).
+                        // Detras del balon nunca hay offside: tope = max(linea, balon) - 0.5
+                        const double o1_cap = std::max( wm.offsideLineX(),
+                                                        wm.ball().pos().x ) - 0.5;
+                        const double o1_x = std::min( wm.offsideLineX() + wm.ball().vel().x,
+                                                      o1_cap );
+                        M_positions[9 - 1].x = o1_x;
+                        M_positions[10 - 1].x = o1_x;
+                        M_positions[11 - 1].x = o1_x;
 
                         // O1 (2026-07-05, análisis del equipo): PLANTILLA DE
                         // OCUPACIÓN DEL ÁREA. El desmarque orbita ≤7m del home

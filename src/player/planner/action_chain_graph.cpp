@@ -78,7 +78,11 @@ const size_t ActionChainGraph::DEFAULT_MAX_CHAIN_LENGTH = 6;
 // juego (124-160 ms medidos con el profiling de sample_player, la enfermedad
 // de jun-21) a cambio de una ganancia marginal (remates 1.7→2.0). NO volver a
 // subirlo: el costo por nodo ya bajó con el DNN apagado y aun así no alcanza.
-const size_t ActionChainGraph::DEFAULT_MAX_EVALUATE_LIMIT = 250;
+// P11 (2026-11-30): 250 -> 350. SOLO junto con P08 (cache Voronoi por
+// ciclo), que quita el recalculo del diagrama en cada nodo — el costo que
+// causaba los picos de jun/jul. Gate: slow_actions.csv sin picos >70 ms en
+// juego. Si aparecen, revertir este parche y dejar P08.
+const size_t ActionChainGraph::DEFAULT_MAX_EVALUATE_LIMIT = 350;
 
 std::vector< std::pair< Vector2D, double > > ActionChainGraph::S_evaluated_points;
 

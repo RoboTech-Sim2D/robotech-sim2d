@@ -698,53 +698,97 @@ Bhv_SetPlay::doBasicTheirSetPlayMove( PlayerAgent * agent )
                            return a->pos().dist( our_goal ) < b->pos().dist( our_goal );
                        } );
 
-            // 2. Collect eligible marker unums sorted by home-y (lateral matching)
-            //    Uses same eligibility criteria as should_mark, applied per teammate.
-            std::vector<std::pair<double, int>> marker_hy_unum; // (home_y, unum)
+            // P05: ASIGNACION GREEDY POR DISTANCIA (antes: rango por home-y).
+            // El emparejamiento "k-esimo por y <-> k-esima amenaza por cercania
+            // a porteria" mandaba, p.ej., al lateral izq. a la amenaza central
+            // y el filtro de distancia al home lo descartaba -> rivales del area
+            // SIN marca. Ademas el jugador de cobertura (bloque anterior)
+            // consumia un rango y su amenaza quedaba libre.
+            // Ahora: pares (marcador, amenaza) ordenados por distancia
+            // home->punto de marca, filtrados por max_home_dev; cada agente
+            // calcula lo mismo -> sin doble marca sin comunicacion.
+            const double max_home_dev = ball_our_half ? 13.0 : 8.0;
+
+            // 2. Quien cubre el balon (misma regla que el bloque de cobertura)
+            int cover_unum = -1;
+            if ( ball_pos.x < -15.0 )
+            {
+                Vector2D dir = our_goal - ball_pos;
+                const double len = dir.r();
+                if ( len > 1.0 )
+                {
+                    Vector2D cover_point = ball_pos + dir * ( 10.5 / len );
+                    cover_point.x = std::max( cover_point.x, -SP.pitchHalfLength() + 1.5 );
+                    double best_d = wm.self().pos().dist( cover_point );
+                    cover_unum = wm.self().unum();
+                    for ( const PlayerObject * tm : wm.teammates() )
+                    {
+                        if ( ! tm || tm->goalie() || tm->unum() < 1 ) continue;
+                        const double d = tm->pos().dist( cover_point );
+                        if ( d < best_d - 0.5
+                             || ( std::fabs( d - best_d ) <= 0.5 && tm->unum() < cover_unum ) )
+                        {
+                            best_d = d;
+                            cover_unum = tm->unum();
+                        }
+                    }
+                }
+            }
+
+            // 3. Marcadores elegibles (unum, home)
+            std::vector< std::pair< int, Vector2D > > markers;
             for ( const PlayerObject * tm : wm.teammates() )
             {
                 if ( ! tm || tm->goalie() ) continue;
-                if ( tm->unum() < 1 ) continue;  // compañero no reconocido (unum=-1): sin él no se puede asignar marca
+                if ( tm->unum() < 1 ) continue;  // sin unum no se puede asignar
+                if ( tm->unum() == cover_unum ) continue;
                 const Vector2D tm_home = Strategy::i().getPosition( tm->unum() );
-                double hy = tm_home.isValid() ? tm_home.y : tm->pos().y;
-                marker_hy_unum.emplace_back( hy, tm->unum() );
+                markers.emplace_back( tm->unum(), tm_home.isValid() ? tm_home : tm->pos() );
             }
-            // Add self
+            if ( wm.self().unum() != cover_unum )
             {
-                double my_hy = home_pos.isValid() ? home_pos.y : wm.self().pos().y;
-                marker_hy_unum.emplace_back( my_hy, wm.self().unum() );
-            }
-            std::sort( marker_hy_unum.begin(), marker_hy_unum.end() );
-
-            // 3. Find my rank in the sorted marker list
-            int my_rank = -1;
-            for ( int k = 0; k < (int)marker_hy_unum.size(); ++k )
-            {
-                if ( marker_hy_unum[k].second == wm.self().unum() )
-                { my_rank = k; break; }
+                markers.emplace_back( wm.self().unum(),
+                                      home_pos.isValid() ? home_pos : wm.self().pos() );
             }
 
-            // 4. My assigned threat is threats[my_rank] (if it exists)
-            const PlayerObject * mark_target = nullptr;
-            if ( my_rank >= 0 && my_rank < (int)threats.size() )
+            // 4. Pares ordenados por distancia y asignacion greedy
+            struct MarkPair { double d; int m; int t; };
+            std::vector< MarkPair > pairs;
+            for ( int mi = 0; mi < (int)markers.size(); ++mi )
             {
-                const PlayerObject * cand = threats[my_rank];
-                // Home-deviation constraint: con balón en nuestra mitad se
-                // amplía (13m) — las marcas del área importan más que la forma
-                const double max_home_dev = ball_our_half ? 13.0 : 8.0;
-                if ( home_pos.isValid() )
+                for ( int ti = 0; ti < (int)threats.size(); ++ti )
                 {
-                    Vector2D opp_to_goal = our_goal - cand->pos();
-                    double len = opp_to_goal.r();
-                    Vector2D mark_pt = ( len > 0.1 )
-                        ? cand->pos() + opp_to_goal * ( 0.9 / len )
-                        : cand->pos();
-                    if ( home_pos.dist( mark_pt ) <= max_home_dev )
-                        mark_target = cand;
+                    Vector2D opp_to_goal = our_goal - threats[ti]->pos();
+                    const double len = opp_to_goal.r();
+                    const Vector2D mark_pt = ( len > 0.1 )
+                        ? threats[ti]->pos() + opp_to_goal * ( 0.9 / len )
+                        : threats[ti]->pos();
+                    const double d = markers[mi].second.dist( mark_pt );
+                    if ( d > max_home_dev ) continue;
+                    // las amenazas mas cercanas a porteria pesan mas (prioridad)
+                    pairs.push_back( { d + 0.15 * ti, mi, ti } );
                 }
-                else
+            }
+            std::sort( pairs.begin(), pairs.end(),
+                       [&markers]( const MarkPair & a, const MarkPair & b ) {
+                           if ( a.d != b.d ) return a.d < b.d;
+                           return markers[a.m].first < markers[b.m].first;
+                       } );
+
+            std::vector< char > m_used( markers.size(), 0 );
+            std::vector< char > t_used( threats.size(), 0 );
+            const PlayerObject * mark_target = nullptr;
+            int my_rank = -1;
+            for ( const MarkPair & pr : pairs )
+            {
+                if ( m_used[pr.m] || t_used[pr.t] ) continue;
+                m_used[pr.m] = 1;
+                t_used[pr.t] = 1;
+                if ( markers[pr.m].first == wm.self().unum() )
                 {
-                    mark_target = cand;
+                    mark_target = threats[pr.t];
+                    my_rank = pr.t;
+                    break;
                 }
             }
 

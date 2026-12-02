@@ -1,0 +1,59 @@
+diff --git a/src/player/strategy.cpp b/src/player/strategy.cpp
+index ffc967a..a536988 100644
+--- a/src/player/strategy.cpp
++++ b/src/player/strategy.cpp
+@@ -1998,6 +1998,54 @@ Strategy::applyDynamicFormationShifts( const WorldModel & wm,
+                       __FILE__": F523: roles7-8 compress back (ball x=%.1f)",
+                       ball_pos.x );
+     }
++
++    // ── P12 (RC26): BLOQUE COMPACTO AL DEFENDER ─────────────────────────
++    // Medido en los 144 partidos de RoboCup 2026 (scripts/rc26/analizar_equipos.py):
++    // los 4 mejores defienden con la línea en x≈-17 y ~24 m entre su jugador de
++    // campo más atrasado y el más adelantado. RoboTech: línea en -22 y 31 m
++    // (8 m extra entre líneas, 3.3 goles recibidos por partido).
++    // Si el bloque mide más de kBloqueMax, la línea (roles 2-5) sube hasta un
++    // 40 % del exceso —sin acercarse a menos de 10 m del balón ni pasar de
++    // x=-8— y el resto se recorta bajando a medios y puntas (roles 6-11).
++    // Con el balón cerca de nuestra área (x<-32) no se toca nada, y si
++    // protegemos ventaja al final la línea no sube (respeta el bloque bajo).
++    {
++        const double kBloqueMax = 25.0;
++        const bool defendiendo = ( opp_min < mate_min );
++        if ( defendiendo && ball_pos.x > -32.0 )
++        {
++            double back = M_positions[1].x;
++            for ( int i = 1; i <= 4; ++i ) back = std::min( back, M_positions[i].x );
++            double front = M_positions[5].x;
++            for ( int i = 5; i <= 10; ++i ) front = std::max( front, M_positions[i].x );
++
++            const double largo = front - back;
++            if ( largo > kBloqueMax )
++            {
++                const double exceso = largo - kBloqueMax;
++                const int total_cycles = ServerParam::i().actualHalfTime()
++                                         * ServerParam::i().nrNormalHalfs();
++                const bool protegiendo = ( score_diff >= 1
++                                           && total_cycles - wm.time().cycle() < 600 );
++                double subir = 0.0;
++                if ( ! protegiendo )
++                {
++                    const double tope_linea = std::min( ball_pos.x - 10.0, -8.0 );
++                    subir = std::max( 0.0, std::min( exceso * 0.4, tope_linea - back ) );
++                }
++                for ( int i = 1; i <= 4; ++i ) M_positions[i].x += subir;
++
++                const double tope_frente = back + subir + kBloqueMax;
++                for ( int i = 5; i <= 10; ++i )
++                {
++                    if ( M_positions[i].x > tope_frente ) M_positions[i].x = tope_frente;
++                }
++                dlog.addText( Logger::TEAM,
++                              __FILE__": P12: bloque %.1fm -> %.1fm (línea +%.1f)",
++                              largo, kBloqueMax, subir );
++            }
++        }
++    }
+ }
+ 
+ /*-------------------------------------------------------------------*/

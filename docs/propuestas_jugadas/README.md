@@ -223,3 +223,39 @@ Búsqueda por prueba y error sobre 7 perillas (`messi_in`, `messi_drop`, `suarez
 - Deshacer: `python3 scripts/entrenar_alineacion.py --restablecer` (deja respaldo `.bak`).
 - Ojo: con pocos partidos hay mucho ruido; una "adopción" es una señal, no una prueba. Confirmar
   con una tanda o con `run_ab_vs_opponent.sh` antes de usarla en competencia.
+
+---
+
+## 7. Lo que nos enseñó RoboCup 2026 (144 partidos) — P12 y siguientes
+
+Medido con `scripts/rc26/analizar_equipos.py` sobre los replays oficiales de RC26.
+RoboTech quedó **10.º de 13** por diferencia de goles (GF 1.05, **GA 3.33**, DG −2.29).
+
+| Métrica | Top 4 (HELIOS2026, ITAndroids, YuShan2026, RoboCIn) | RoboTech |
+|---|---|---|
+| Altura de la línea defensiva (x) | −17.2 | −21.9 |
+| Largo del bloque al defender | 23.6 m | 31.3 m |
+| Precisión de pase | ~93 % | 79.6 % |
+| Pases por posesión | 10.0 | 3.5 |
+| Ataque por el centro | 27 % | 18 % |
+| Posesión en tercio rival | 43 % | 34 % |
+| Remates por partido | 5.2 | 2.9 |
+| Goles de balón parado | 17.5 % | 50 % |
+
+Lectura: el problema principal es defensivo (bloque estirado y línea hundida: 8 m extra entre
+líneas) y de retención (pierde el balón en 3-4 pases). En ataque depende del balón parado porque en
+juego abierto genera poco por el centro.
+
+### P12 — Bloque compacto al defender (`strategy.cpp`, `applyDynamicFormationShifts`)
+Cuando el rival gana la carrera al balón y este está fuera de nuestra área (x > −32): si el bloque
+mide más de 25 m, la línea (roles 2-5) sube hasta un 40 % del exceso —sin acercarse a menos de 10 m
+del balón ni pasar de x = −8— y medios y puntas (6-11) bajan lo que falte. Si protegemos ventaja al
+final, la línea no sube. **Gate**: goles en contra ↓ contra los mismos rivales; con
+`analizar_equipos.py --nuestros` sobre la tanda, bloque ≤ 26 m y línea ≥ −19; GF no peor.
+Riesgo: medio (menos salidas al contragolpe; balones a la espalda de una línea más alta).
+
+### Siguientes candidatos (por construir)
+- **Retención (P13)**: los mejores dan 10+ pases por posesión. Revisar umbrales del generador de
+  pases (pase seguro vs. vertical) y el apoyo corto del medio cercano (la rotación llegador/apoyo).
+- **Juego por el centro (P14)**: malus de banda en el evaluador (0.5 → 1.0, punto 2 del roadmap).
+  Ojo: toca las mismas líneas que P08; hay que rehacerlo encima de P08.

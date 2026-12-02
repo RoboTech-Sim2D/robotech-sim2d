@@ -197,15 +197,33 @@ Bhv_SetPlayIndirectFreeKick::doKicker( PlayerAgent * agent )
             return;
         }
 
-        Vector2D target_point( ServerParam::i().pitchHalfLength(),
-                               static_cast< double >( -1 + 2 * wm.time().cycle() % 2 )
-                               * ( ServerParam::i().goalHalfWidth() - 0.8 ) );
-        double ball_speed = max_kick_speed;
+        // P02: en tiro INDIRECTO un disparo directo a porteria no puede ser
+        // gol (sale saque de puerta rival). En su lugar se pone el balon en
+        // zona de remate (segundo palo) si estamos cerca del area, o se
+        // envia en largo por la banda del balon si estamos lejos.
+        const ServerParam & SP = ServerParam::i();
+        const double side = ( wm.ball().pos().y >= 0.0 ? 1.0 : -1.0 );
+        Vector2D target_point;
+        if ( wm.ball().pos().x > 30.0 )
+        {
+            target_point.assign( SP.pitchHalfLength() - 6.0, -side * 5.0 );
+        }
+        else
+        {
+            target_point.assign( std::min( wm.ball().pos().x + 30.0,
+                                           SP.pitchHalfLength() - 12.0 ),
+                                 side * ( SP.pitchHalfWidth() - 8.0 ) );
+        }
+        double ball_speed
+            = std::min( max_kick_speed,
+                        calc_first_term_geom_series_last( 1.2,
+                                                          wm.ball().pos().dist( target_point ),
+                                                          SP.ballDecay() ) );
 
-        agent->debugClient().addMessage( "IndKick:ForceShoot" );
+        agent->debugClient().addMessage( "IndKick:ForceZone" );
         agent->debugClient().setTarget( target_point );
         dlog.addText( Logger::TEAM,
-                      __FILE__":  kick to goal (%.1f %.1f) speed=%.2f",
+                      __FILE__":  kick to zone (%.1f %.1f) speed=%.2f",
                       target_point.x, target_point.y,
                       ball_speed );
 

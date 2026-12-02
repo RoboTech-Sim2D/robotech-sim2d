@@ -111,7 +111,7 @@ Bhv_SetPlayKickOff::doKick( PlayerAgent * agent )
     {
         target_point.assign( ServerParam::i().pitchHalfLength(),
                              static_cast< double >
-                             ( -1 + 2 * wm.time().cycle() % 2 )
+                             ( -1 + 2 * ( wm.time().cycle() % 2 ) )
                              * 0.8 * ServerParam::i().goalHalfWidth() );
         dlog.addText( Logger::TEAM,
                       __FILE__": no teammate. target=(%.1f %.1f)",
@@ -127,7 +127,7 @@ Bhv_SetPlayKickOff::doKick( PlayerAgent * agent )
             // too far
             target_point.assign( ServerParam::i().pitchHalfLength(),
                                  static_cast< double >
-                                 ( -1 + 2 * wm.time().cycle() % 2 )
+                                 ( -1 + 2 * ( wm.time().cycle() % 2 ) )
                                  * 0.8 * ServerParam::i().goalHalfWidth() );
             dlog.addText( Logger::TEAM,
                           __FILE__": nearest teammate is too far. target=(%.1f %.1f)",
@@ -151,7 +151,7 @@ Bhv_SetPlayKickOff::doKick( PlayerAgent * agent )
 
     Vector2D ball_vel = Vector2D::polar2vector( ball_speed,
                                                 ( target_point - wm.ball().pos() ).th() );
-    Vector2D ball_next = wm.ball().pos() + ball_next;
+    Vector2D ball_next = wm.ball().pos() + ball_vel; // FIX P01: antes usaba ball_next sin inicializar (UB)
     while ( wm.self().pos().dist( ball_next ) < wm.self().playerType().kickableArea() + 0.2 )
     {
         ball_vel.setLength( ball_speed + 0.1 );

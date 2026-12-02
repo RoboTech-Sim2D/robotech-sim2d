@@ -4,7 +4,7 @@
 # Fuente: https://www.rcss.dev/rc26/rc26-logsbins (carpetas públicas de Drive)
 #
 #   bash scripts/rc26/descargar.sh            # base: binarios de grupos + eventos (~233 MB)
-#   bash scripts/rc26/descargar.sh logs       # + replays de todo el torneo (~1 GB)
+#   bash scripts/rc26/descargar.sh logs       # solo replays + eventos del torneo (~1 GB)
 #   bash scripts/rc26/descargar.sh rondas     # + binarios de rondas 2-4 y final (~735 MB)
 #   bash scripts/rc26/descargar.sh todo       # todo (~2 GB)
 #
@@ -93,6 +93,8 @@ echo; echo "${B}== Descargando ($MODO) ==${N}"
 for row in "${ARCHIVOS[@]}"; do
   IFS='|' read -r id nom bytes tipo grupo <<< "$row"
   quiero "$grupo" || continue
+  # "logs" = solo replays y eventos (los binarios ya los tienes)
+  [ "$MODO" = logs ] && [ "$tipo" = bins ] && continue
   bajar "$id" "$nom" "$bytes" || { fallos=$((fallos + 1)); continue; }
   extraer "$nom" "$tipo" || fallos=$((fallos + 1))
 done

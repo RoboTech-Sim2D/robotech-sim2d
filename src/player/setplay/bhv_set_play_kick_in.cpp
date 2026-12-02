@@ -54,11 +54,203 @@
 #include <rcsc/common/server_param.h>
 
 #include <rcsc/math_util.h>
+#include <rcsc/geom/segment_2d.h>
 
 #include <algorithm>
 #include <limits>
 
 using namespace rcsc;
+
+// ===================================================================
+// P06: CORNER ENSAYADO (jugada nueva, 2026-11)
+//  Slots (side = lado del balon):
+//   0 punto penal (rematador)   1 segundo palo   2 primer palo
+//   3 borde del area (llegador) 4 opcion corta junto al banderin
+//  - Los no-pateadores 7..11 se asignan a slots por cercania de su home
+//    (Strategy) en orden de prioridad -> todos calculan lo mismo.
+//  - El pateador evalua cada slot (companero cerca, rival lejos, linea
+//    de pase limpia) y alterna preferencia centro/corto entre corners
+//    para no ser predecible. Si nada es viable -> flujo original.
+// ===================================================================
+namespace {
+
+const bool kUseCornerPlay = true;  // apagar aqui si la tanda no pasa el gate
+const int kCornerSlots = 5;
+
+bool
+is_our_corner( const WorldModel & wm )
+{
+    return wm.gameMode().type() == GameMode::CornerKick_
+        && wm.gameMode().side() == wm.ourSide();
+}
+
+void
+corner_slots( const WorldModel & wm,
+              Vector2D * slots )
+{
+    const ServerParam & SP = ServerParam::i();
+    const double L = SP.pitchHalfLength();
+    const double side = ( wm.ball().pos().y >= 0.0 ? 1.0 : -1.0 );
+    slots[0].assign( L - 11.0, side * 1.0 );
+    slots[1].assign( L - 5.5, -side * 6.0 );
+    slots[2].assign( L - 5.5, side * 5.0 );
+    slots[3].assign( L - 17.0, -side * 2.0 );
+    slots[4].assign( L - 9.0, side * ( SP.pitchHalfWidth() - 6.0 ) );
+}
+
+int
+corner_kicker_unum( const WorldModel & wm )
+{
+    int best = 0;
+    double best_d2 = std::numeric_limits< double >::max();
+    for ( int unum = 1; unum <= 11; ++unum )
+    {
+        if ( unum == wm.ourGoalieUnum() ) continue;
+        const Vector2D h = Strategy::i().getPosition( unum );
+        if ( ! h.isValid() ) continue;
+        const double d2 = h.dist2( wm.ball().pos() );
+        if ( d2 < best_d2 ) { best_d2 = d2; best = unum; }
+    }
+    return best;
+}
+
+// slot asignado a 'unum' o -1
+int
+corner_slot_of( const WorldModel & wm,
+                const int unum )
+{
+    Vector2D slots[kCornerSlots];
+    corner_slots( wm, slots );
+    const int kicker = corner_kicker_unum( wm );
+
+    bool used[12] = { false };
+    for ( int s = 0; s < kCornerSlots; ++s )
+    {
+        int best = -1;
+        double best_d2 = std::numeric_limits< double >::max();
+        for ( int u = 7; u <= 11; ++u )
+        {
+            if ( u == kicker || used[u] || u == wm.ourGoalieUnum() ) continue;
+            const Vector2D h = Strategy::i().getPosition( u );
+            if ( ! h.isValid() ) continue;
+            const double d2 = h.dist2( slots[s] );
+            if ( d2 < best_d2 ) { best_d2 = d2; best = u; }
+        }
+        if ( best < 0 ) continue;
+        used[best] = true;
+        if ( best == unum ) return s;
+    }
+    return -1;
+}
+
+bool
+do_corner_play( PlayerAgent * agent )
+{
+    const WorldModel & wm = agent->world();
+    const ServerParam & SP = ServerParam::i();
+
+    // alternancia por corner (no por ciclo)
+    static GameTime s_last_start( -1, 0 );
+    static int s_corner_n = 0;
+    if ( wm.lastSetPlayStartTime() != s_last_start )
+    {
+        s_last_start = wm.lastSetPlayStartTime();
+        ++s_corner_n;
+    }
+    const bool prefer_short = ( s_corner_n % 2 == 0 );
+
+    Vector2D slots[kCornerSlots];
+    corner_slots( wm, slots );
+
+    const double max_ball_speed = wm.self().kickRate() * SP.maxPower();
+    const AbstractPlayerObject * their_goalie = wm.getTheirGoalie();
+
+    double best_score = -std::numeric_limits< double >::max();
+    Vector2D best_target = Vector2D::INVALIDATED;
+    double best_speed = 0.0;
+    int best_slot = -1;
+
+    for ( int s = 0; s < kCornerSlots; ++s )
+    {
+        // receptor: companero mas cercano al slot
+        const PlayerObject * recv = nullptr;
+        double recv_d = 1000.0;
+        for ( const PlayerObject * tm : wm.teammates() )
+        {
+            if ( ! tm || tm->goalie() || tm->posCount() > 5 ) continue;
+            const double d = tm->pos().dist( slots[s] );
+            if ( d < recv_d ) { recv_d = d; recv = tm; }
+        }
+        if ( ! recv || recv_d > 3.5 ) continue;
+
+        Vector2D target = recv->inertiaFinalPoint();
+        if ( s != 4 ) target.x += 0.5;  // un poco hacia porteria
+        const double dist = wm.ball().pos().dist( target );
+        if ( dist < 3.0 ) continue;
+
+        // centros: el portero rival no debe llegar antes
+        if ( s <= 2 && their_goalie
+             && their_goalie->pos().dist( target ) < recv_d + 3.0 )
+        {
+            continue;
+        }
+
+        // rival mas cercano al punto y rivales sobre la linea de pase
+        double opp_d = 1000.0;
+        int blockers = 0;
+        const Segment2D line( wm.ball().pos(), target );
+        for ( const PlayerObject * op : wm.opponents() )
+        {
+            if ( ! op || op->posCount() > 10 ) continue;
+            opp_d = std::min( opp_d, op->pos().dist( target ) );
+            const Vector2D proj = line.projection( op->pos() );
+            if ( ! proj.isValid() ) continue;
+            const double along = wm.ball().pos().dist( proj );
+            if ( op->pos().dist( proj ) < 1.0 + along * 0.07 )
+            {
+                ++blockers;
+            }
+        }
+        if ( opp_d < recv_d + 0.8 ) continue;
+        if ( blockers > 0 ) continue;
+
+        const double end_speed = ( s == 4 ? 1.2 : 1.5 );
+        double speed = calc_first_term_geom_series_last( end_speed, dist, SP.ballDecay() );
+        if ( speed > max_ball_speed * 1.05 && s != 0 ) continue;  // no llega con fuerza
+        speed = std::min( speed, max_ball_speed );
+
+        double score = opp_d - recv_d;
+        if ( s == 0 ) score += 1.5;              // remate frontal
+        if ( s == 4 && prefer_short ) score += 2.0;
+        if ( s != 4 && ! prefer_short ) score += 1.0;
+
+        if ( score > best_score )
+        {
+            best_score = score;
+            best_target = target;
+            best_speed = speed;
+            best_slot = s;
+        }
+    }
+
+    if ( best_slot < 0 )
+    {
+        return false;
+    }
+
+    agent->debugClient().addMessage( "Corner:Slot%d", best_slot );
+    agent->debugClient().setTarget( best_target );
+    dlog.addText( Logger::TEAM,
+                  __FILE__": (corner play) slot=%d target=(%.1f %.1f) speed=%.2f",
+                  best_slot, best_target.x, best_target.y, best_speed );
+
+    Body_KickOneStep( best_target, best_speed ).execute( agent );
+    agent->setNeckAction( new Neck_ScanField() );
+    agent->setIntention( new IntentionWaitAfterSetPlayKick() );
+    return true;
+}
+
+} // end noname namespace
 
 /*-------------------------------------------------------------------*/
 /*!
@@ -116,6 +308,16 @@ Bhv_SetPlayKickIn::doKick( PlayerAgent * agent )
     //
 
     const double max_ball_speed = wm.self().kickRate() * ServerParam::i().maxPower();
+
+    //
+    // P06: corner ensayado
+    //
+    if ( kUseCornerPlay
+         && is_our_corner( wm )
+         && do_corner_play( agent ) )
+    {
+        return;
+    }
 
     //
     // pass
@@ -305,6 +507,38 @@ Bhv_SetPlayKickIn::doKickWait( PlayerAgent * agent )
         return true;
     }
 
+    // P07: SAQUE DE BANDA RAPIDO en campo rival. Esperar (stamina 90%,
+    // set_play_count>3) le regala al rival 4-15 ciclos para cerrar la
+    // salida. Si hay un companero libre cerca, se saca ya.
+    if ( wm.gameMode().type() == GameMode::KickIn_
+         && wm.ball().pos().x > 0.0
+         && wm.getSetPlayCount() >= 2
+         && wm.seeTime() == wm.time() )
+    {
+        for ( const PlayerObject * tm : wm.teammatesFromBall() )
+        {
+            if ( ! tm || tm->goalie() || tm->posCount() > 2 ) continue;
+            if ( tm->distFromBall() > 15.0 ) break;
+            if ( tm->distFromBall() < 4.0 ) continue;
+            const PlayerObject * opp = static_cast< const PlayerObject * >( 0 );
+            double opp_d = 1000.0;
+            for ( const PlayerObject * op : wm.opponents() )
+            {
+                if ( ! op || op->posCount() > 5 ) continue;
+                const double d = op->pos().dist( tm->pos() );
+                if ( d < opp_d ) { opp_d = d; opp = op; }
+            }
+            if ( ! opp || opp_d > 4.5 )
+            {
+                agent->debugClient().addMessage( "KickIn:Quick" );
+                dlog.addText( Logger::TEAM,
+                              __FILE__": (doKickWait) quick kick-in, free mate %d",
+                              tm->unum() );
+                return false;
+            }
+        }
+    }
+
     if ( wm.getSetPlayCount() <= 3 )
     {
         agent->debugClient().addMessage( "KickIn:Wait%d", wm.getSetPlayCount() );
@@ -351,6 +585,19 @@ Bhv_SetPlayKickIn::doMove( PlayerAgent * agent )
     const WorldModel & wm = agent->world();
 
     Vector2D target_point = Strategy::i().getPosition( wm.self().unum() );
+
+    // P06: ocupacion de slots en corner propio
+    if ( kUseCornerPlay && is_our_corner( wm ) )
+    {
+        const int slot = corner_slot_of( wm, wm.self().unum() );
+        if ( slot >= 0 )
+        {
+            Vector2D slots[kCornerSlots];
+            corner_slots( wm, slots );
+            target_point = slots[slot];
+            agent->debugClient().addMessage( "CornerSlot%d", slot );
+        }
+    }
 
     bool avoid_opponent = false;
     if ( wm.self().stamina() > ServerParam::i().staminaMax() * 0.9 )

@@ -320,7 +320,37 @@ Bhv_BasicMove::execute( PlayerAgent * agent )
     bool our_team_has_initiative = wm.kickableTeammate()
                                    || std::min( self_min, mate_min ) <= opp_min + 3;
     bool forward_run_active = false;
+
+    // ── P09: los medios respetan la plantilla O1 ─────────────────────────────
+    // Con la tactica de banda O1 activa (MISMA condicion que en
+    // Strategy::updatePosition), el home de P7/P8 ya es su casilla de O1:
+    // borde del area para el cutback (medio del lado debil) y half-space de
+    // apoyo (medio del lado del balon). El FwdRun de abajo la pisaba siempre
+    // (O1 implica iniciativa y x>15) y mandaba a los DOS a la linea de offside:
+    // area saturada, nadie para el pase atras ni para la perdida.
+    // Aqui: sin FwdRun ni scape Voronoi (los arrastran al fondo); el unmark si
+    // corre porque orbita el home = la casilla O1.
+    const bool o1_active = ( std::min( self_min, mate_min ) < opp_min
+                             && wm.gameMode().type() == GameMode::PlayOn
+                             && wm.ball().pos().x > RivalTuning::i().wingX()
+                             && wm.ball().pos().x < 39.0
+                             && std::fabs( wm.ball().pos().y ) > RivalTuning::i().wingY() );
+    const bool o1_slot = o1_active && ( role == 7 || role == 8 );
+    if ( o1_slot )
+    {
+        agent->debugClient().addMessage( "O1Slot" );
+        // El medio del lado debil espera el cutback en el borde del area:
+        // que lo pida (mismo mecanismo O4 que el 2o palo y el punta).
+        const bool weak_side_mid = ( wm.ball().pos().y > 0.0 ? role == 7 : role == 8 );
+        if ( weak_side_mid
+             && wm.kickableTeammate()
+             && wm.ball().pos().x > 25.0 )
+        {
+            agent->addSayMessage( new PassRequestMessage( target_point ) );
+        }
+    }
     if ( our_team_has_initiative
+         && ! o1_slot   // P09
          && ( role == 7 || role == 8 )
          // Carrera de lujo: con poca stamina, mantener formación. Sin gate,
          // P7/P8 acababan el partido sin recovery y la alineación se rompía.
@@ -438,6 +468,7 @@ Bhv_BasicMove::execute( PlayerAgent * agent )
     // al 2º palo (ball.x>25) dan. Sus gates internos (can_scape) limitan
     // zona/roles; aquí solo iniciativa + stamina.
     if ( ! forward_run_active
+         && ! o1_slot   // P09: no arrastrar a P7/P8 fuera de su casilla O1
          && our_team_has_initiative
          && wm.self().stamina() > ServerParam::i().staminaMax() * 0.40 )
     {

@@ -45,6 +45,7 @@ descripcion() {
     P08*) echo "Optimización: Voronoi del evaluador 1 vez por ciclo";;
     P09*) echo "MEDIOS: 7 y 8 respetan su casilla en jugada de banda (O1)";;
     P11*) echo "Planificador ve más opciones (250→350)  [solo con P08]";;
+    P12*) echo "RC26: bloque compacto al defender (línea arriba, puntas abajo)";;
     *)    echo "";;
   esac
 }

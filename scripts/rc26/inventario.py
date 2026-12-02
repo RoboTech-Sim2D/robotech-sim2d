@@ -282,6 +282,8 @@ def main():
     ap.add_argument("--espera", type=int, default=12, help="segundos de espera al probar")
     ap.add_argument("--dir", action="append", default=[],
                     help="carpeta extra a revisar (se puede repetir)")
+    ap.add_argument("--solo-docker", action="store_true",
+                    help="probar solo los equipos que necesitan docker (suma a la lista actual)")
     ap.add_argument("--forzar-docker", action="store_true",
                     help="probar todos en docker aunque puedan correr nativos")
     a = ap.parse_args()
@@ -336,6 +338,7 @@ def main():
                 equipos[nom.lower()] = h
     if a.solo:
         equipos = {k: v for k, v in equipos.items() if a.solo.lower() in k}
+    parcial = bool(a.solo) or a.solo_docker
     if not equipos:
         print(f"{R}✘ No encontré equipos (ningún start.sh/startAll).{N}")
         print("  Mira la estructura con:  find ~/rc/teams/rc26/bins -maxdepth 3 | head -50")
@@ -355,6 +358,9 @@ def main():
         eq["imagen"] = elegir_imagen(eq["glibc"], eq["glibcxx"])
         eq["modo"] = "nativo" if (nativo_ok and not a.forzar_docker) else "docker"
         eq["jugadores"], eq["nombre_srv"] = "", ""
+    if a.solo_docker:
+        equipos = {k: v for k, v in equipos.items() if v["modo"] == "docker"}
+        print(f"  Solo docker: {len(equipos)} equipo(s)")
 
     if a.probar:
         srv = os.environ.get("RCSS_SERVER") or shutil.which("rcssserver")
@@ -384,7 +390,8 @@ def main():
               f"{ver_str(e['glibc']):<6} {e['argstyle']:<7} {jug:<10} {nota[:60]}")
 
     os.makedirs(DEST, exist_ok=True)
-    with open(os.path.join(DEST, "inventario.csv"), "w", newline="") as fh:
+    csv_path = os.path.join(DEST, "inventario_docker.csv" if a.solo_docker else "inventario.csv")
+    with open(csv_path, "w", newline="") as fh:
         w = csv.writer(fh)
         w.writerow(["equipo", "paquete", "dir", "launcher", "argstyle", "teamname_script",
                     "binario", "glibc", "glibcxx", "faltan", "modo", "imagen",
@@ -396,14 +403,25 @@ def main():
 
     if a.probar:
         ok = [e for e in filas if isinstance(e["jugadores"], int) and e["jugadores"] >= 11]
-        with open(os.path.join(DEST, "rivales_rc26.conf"), "w") as fh:
+        conf = os.path.join(DEST, "rivales_rc26.conf")
+        # con --solo / --solo-docker se CONSERVAN los rivales que no se volvieron a probar
+        previos = []
+        if parcial and os.path.isfile(conf):
+            probados = {e["nombre"] for e in filas}
+            for ln in open(conf):
+                if ln.strip() and not ln.startswith("#") and ln.split("|")[0] not in probados:
+                    previos.append(ln.rstrip("\n"))
+        with open(conf, "w") as fh:
             fh.write("# Generado por scripts/rc26/inventario.py --probar. Lo lee jugar.sh.\n")
             fh.write("# nombre|runtime|dir|launcher|argstyle|imagen\n")
+            for ln in previos:
+                fh.write(ln + "\n")
             for e in ok:
                 rt = "native" if e["modo"] == "nativo" else "docker"
                 fh.write("%s|%s|%s|./%s|%s|%s\n" % (e["nombre"], rt, e["dir"], e["launcher"],
                                                      e["argstyle"], e["imagen"]))
-        print(f"\n{G}✔ {len(ok)} de {len(filas)} equipos arrancaron con 11 jugadores.{N}")
+        print(f"\n{G}✔ {len(ok)} de {len(filas)} equipos arrancaron con 11 jugadores.{N}"
+              + (f" (más {len(previos)} que ya estaban en la lista)" if previos else ""))
         print("  Quedaron como rivales en jugar.sh (inciso a).")
         malos_docker = [e for e in filas if e["modo"] == "docker" and e["jugadores"] == 0]
         if malos_docker and len(malos_docker) == sum(1 for e in filas if e["modo"] == "docker"):
@@ -411,7 +429,7 @@ def main():
                   f" no es la de tu Ubuntu de WSL.{N}")
             print("  Opciones: instalar Docker dentro de WSL (sudo apt install docker.io), o activar la")
             print("  red 'host' en los ajustes de Docker Desktop si tu versión la ofrece. Avísale a Claude.")
-    print(f"\nTabla completa: {os.path.join(DEST, 'inventario.csv')}")
+    print(f"\nTabla completa: {csv_path}")
     return 0
 
 
