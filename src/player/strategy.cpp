@@ -42,6 +42,7 @@
 #include "strategy.h"
 
 #include "rival_tuning.h"
+#include "live_tactics.h"
 #include "soccer_role.h"
 
 
@@ -612,6 +613,33 @@ Strategy::updateSituation( const WorldModel & wm )
     // rival tuviera el balón → formación ofensiva defendiendo, estructura rota
     // y espiral de fatiga (se vio vs RoboCIn perdiendo 0-2).
     const bool ball_contested = ( our_min <= opp_min + 2 );
+
+    // Decisión común calculada por el analizador Python sobre el replay en
+    // vivo. El archivo vence rápido y, si falta, no cambia la lógica base.
+    // Ataque conserva la salvaguarda de posesión: nunca rompemos la forma si
+    // el rival gana claramente la carrera al balón.
+    LiveTactics & live = LiveTactics::i();
+    live.update( wm.time().cycle() );
+    if ( live.active() )
+    {
+        if ( live.mode() == LiveTactics::Attack && ball_contested )
+        {
+            dlog.addText( Logger::TEAM,
+                          __FILE__": LiveTactics Offense (conf=%.2f risk=%.2f)",
+                          live.confidence(), live.risk() );
+            M_current_situation = Offense_Situation;
+            return;
+        }
+        if ( live.mode() == LiveTactics::Defense
+             && ( opp_min <= our_min + 1 || ball_x < 15.0 ) )
+        {
+            dlog.addText( Logger::TEAM,
+                          __FILE__": LiveTactics Defense (conf=%.2f risk=%.2f)",
+                          live.confidence(), live.risk() );
+            M_current_situation = Defense_Situation;
+            return;
+        }
+    }
 
     // Losing by 2+ → push to attack while we contest the ball
     if ( score_diff <= -2 && ball_contested )
@@ -1941,6 +1969,39 @@ Strategy::applyDynamicFormationShifts( const WorldModel & wm,
     const int opp_min  = wm.interceptTable().opponentStep();
     const int mate_min = std::min( wm.interceptTable().teammateStep(),
                                    wm.interceptTable().selfStep() );
+
+    // Explotación del carril persistente detectado por Python. Solo se aplica
+    // con confianza suficiente, balón en campo rival y fuera del modo defensa.
+    // Los ajustes son pequeños: la formación MSN sigue siendo la referencia.
+    LiveTactics & live = LiveTactics::i();
+    live.update( wm.time().cycle() );
+    if ( live.active()
+         && live.mode() != LiveTactics::Defense
+         && live.confidence() >= 0.50
+         && ball_pos.x > 0.0 )
+    {
+        if ( live.lane() == LiveTactics::LeftLane )
+        {
+            M_positions[8].x = std::min( M_positions[8].x + 2.0, 48.0 ); // Neymar
+            M_positions[6].x = std::min( M_positions[6].x + 1.0, 35.0 ); // Iniesta
+            M_positions[3].x = std::min( M_positions[3].x + 1.5, 18.0 ); // Alba
+            M_positions[4].x = std::min( M_positions[4].x, 5.0 );        // Alves equilibra
+        }
+        else if ( live.lane() == LiveTactics::RightLane )
+        {
+            M_positions[9].x = std::min( M_positions[9].x + 2.0, 48.0 ); // Messi
+            M_positions[4].x = std::min( M_positions[4].x + 1.5, 18.0 ); // Alves
+            M_positions[7].x = std::min( M_positions[7].x, 12.0 );       // Rakitic cubre
+        }
+        else
+        {
+            M_positions[9].x = std::min( M_positions[9].x + 1.5, 47.0 );
+            M_positions[10].x = std::min( M_positions[10].x + 2.0, 49.0 );
+        }
+        dlog.addText( Logger::TEAM,
+                      __FILE__": LiveTactics lane=%d conf=%.2f",
+                      static_cast< int >( live.lane() ), live.confidence() );
+    }
 
     // ── F523: role 6 (idx 5) drops to back line when defending ──────────
     // Condition mirrors Cyrus: ball in own half OR opponent wins ball race by 2+

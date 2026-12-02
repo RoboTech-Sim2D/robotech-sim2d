@@ -259,3 +259,16 @@ Riesgo: medio (menos salidas al contragolpe; balones a la espalda de una línea 
   pases (pase seguro vs. vertical) y el apoyo corto del medio cercano (la rotación llegador/apoyo).
 - **Juego por el centro (P14)**: malus de banda en el evaluador (0.5 → 1.0, punto 2 del roadmap).
   Ojo: toca las mismas líneas que P08; hay que rehacerlo encima de P08.
+
+---
+
+## 8. Análisis defensivo rival en vivo para MSN
+
+`scripts/analizar_patrones_defensivos.py` sigue el `.rcg` del partido o un flujo
+JSONL del coach, acumula una ventana de 600 ciclos y detecta el carril o patrón
+defensivo rival más explotable. También decide entre modo equilibrado, ataque y
+defensa con marcador, tiempo restante e histéresis, y publica órdenes por rol en
+un JSON atómico.
+
+Uso, esquema de entrada, política de modos y validación en
+[`ANALIZADOR_MSN_EN_VIVO.md`](ANALIZADOR_MSN_EN_VIVO.md).

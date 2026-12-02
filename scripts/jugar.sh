@@ -18,6 +18,10 @@ MON="$(command -v rcssmonitor 2>/dev/null)"
 LOGPLAYER="$(command -v rcsslogplayer 2>/dev/null)"
 LOGDIR="${LOGDIR:-$HOME/rc/logs/partidos}"
 TMP="/tmp/robotech_jugar"
+ANALIZADOR="$REPO/scripts/analizar_patrones_defensivos.py"
+TACTICA_JSON="$TMP/tactica_msn_live.json"
+TACTICA_CONF="$OURBIN/tactica_msn_live.conf"
+ANALIZADOR_PID="$TMP/analizador_msn.pid"
 DOCKER="${DOCKER:-sudo docker}"
 DOCKER_Q="${DOCKER/sudo /sudo -n }"   # sin pedir contraseña (estado/limpieza)
 IMAGE="${IMAGE:-ubuntu:22.04}"
@@ -130,6 +134,14 @@ configurar_cmake() {   # se llama dentro de build/
 }
 
 detener_todo() {
+  if [ -f "$ANALIZADOR_PID" ]; then
+    local analizador_pid
+    analizador_pid=$(cat "$ANALIZADOR_PID")
+    if ps -p "$analizador_pid" -o args= 2>/dev/null | grep -q "analizar_patrones_defensivos.py"; then
+      kill "$analizador_pid" 2>/dev/null
+    fi
+    rm -f "$ANALIZADOR_PID"
+  fi
   if [ -f "$TMP/rival.pgid" ]; then
     kill -- -"$(cat "$TMP/rival.pgid")" 2>/dev/null; rm -f "$TMP/rival.pgid"
   fi
@@ -161,6 +173,15 @@ arrancar_servidor() {
   sleep 2
   if servidor_on; then
     ok "Servidor encendido (replay: $LOGDIR/$tag.rcg)"
+    rm -f "$TACTICA_CONF"
+    if [ "$ALINEACION" = msn ] && command -v python3 >/dev/null 2>&1; then
+      python3 "$ANALIZADOR" "$LOGDIR/$tag.rcg" --seguir \
+        --salida "$TACTICA_JSON" --salida-conf "$TACTICA_CONF" \
+        --ciclos-totales "$((HALF * 20))" \
+        > "$TMP/analizador_msn.out" 2>&1 &
+      echo $! > "$ANALIZADOR_PID"
+      info "Analizador MSN activo (decisión: $TACTICA_JSON)"
+    fi
   else
     err "El servidor no arrancó. Mira $TMP/server.out"; return 1
   fi
