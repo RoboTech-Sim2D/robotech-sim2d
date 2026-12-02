@@ -1,0 +1,25 @@
+diff --git a/src/player/strategy.cpp b/src/player/strategy.cpp
+index ad20c84..d256615 100644
+--- a/src/player/strategy.cpp
++++ b/src/player/strategy.cpp
+@@ -1139,9 +1139,17 @@ Strategy::updatePosition( const WorldModel & wm )
+                 if (fabs(wm.ball().pos().y) > wing_y)
+                     if (!indFK && !dirFK && !cornerK && !kickin)
+                     {
+-                        M_positions[9 - 1].x = wm.offsideLineX() + wm.ball().vel().x;
+-                        M_positions[10 - 1].x = wm.offsideLineX() + wm.ball().vel().x;
+-                        M_positions[11 - 1].x = wm.offsideLineX() + wm.ball().vel().x;
++                        // P04: antes x = offside + vel.x SIN tope -> con el
++                        // balon avanzando los 3 puntas quedaban por delante de
++                        // la linea (esto se aplica DESPUES del clamp a max_x).
++                        // Detras del balon nunca hay offside: tope = max(linea, balon) - 0.5
++                        const double o1_cap = std::max( wm.offsideLineX(),
++                                                        wm.ball().pos().x ) - 0.5;
++                        const double o1_x = std::min( wm.offsideLineX() + wm.ball().vel().x,
++                                                      o1_cap );
++                        M_positions[9 - 1].x = o1_x;
++                        M_positions[10 - 1].x = o1_x;
++                        M_positions[11 - 1].x = o1_x;
+ 
+                         // O1 (2026-07-05, análisis del equipo): PLANTILLA DE
+                         // OCUPACIÓN DEL ÁREA. El desmarque orbita ≤7m del home

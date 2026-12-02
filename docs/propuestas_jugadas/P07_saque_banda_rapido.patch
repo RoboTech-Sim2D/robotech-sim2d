@@ -1,0 +1,43 @@
+diff --git a/src/player/setplay/bhv_set_play_kick_in.cpp b/src/player/setplay/bhv_set_play_kick_in.cpp
+index 2823b87..b5581c3 100644
+--- a/src/player/setplay/bhv_set_play_kick_in.cpp
++++ b/src/player/setplay/bhv_set_play_kick_in.cpp
+@@ -507,6 +507,38 @@ Bhv_SetPlayKickIn::doKickWait( PlayerAgent * agent )
+         return true;
+     }
+ 
++    // P07: SAQUE DE BANDA RAPIDO en campo rival. Esperar (stamina 90%,
++    // set_play_count>3) le regala al rival 4-15 ciclos para cerrar la
++    // salida. Si hay un companero libre cerca, se saca ya.
++    if ( wm.gameMode().type() == GameMode::KickIn_
++         && wm.ball().pos().x > 0.0
++         && wm.getSetPlayCount() >= 2
++         && wm.seeTime() == wm.time() )
++    {
++        for ( const PlayerObject * tm : wm.teammatesFromBall() )
++        {
++            if ( ! tm || tm->goalie() || tm->posCount() > 2 ) continue;
++            if ( tm->distFromBall() > 15.0 ) break;
++            if ( tm->distFromBall() < 4.0 ) continue;
++            const PlayerObject * opp = static_cast< const PlayerObject * >( 0 );
++            double opp_d = 1000.0;
++            for ( const PlayerObject * op : wm.opponents() )
++            {
++                if ( ! op || op->posCount() > 5 ) continue;
++                const double d = op->pos().dist( tm->pos() );
++                if ( d < opp_d ) { opp_d = d; opp = op; }
++            }
++            if ( ! opp || opp_d > 4.5 )
++            {
++                agent->debugClient().addMessage( "KickIn:Quick" );
++                dlog.addText( Logger::TEAM,
++                              __FILE__": (doKickWait) quick kick-in, free mate %d",
++                              tm->unum() );
++                return false;
++            }
++        }
++    }
++
+     if ( wm.getSetPlayCount() <= 3 )
+     {
+         agent->debugClient().addMessage( "KickIn:Wait%d", wm.getSetPlayCount() );
