@@ -257,6 +257,10 @@ private:
     rcsc::Formation::Ptr getFormation( const rcsc::WorldModel & wm ) const;
 
 public:
+    // P13: bloque alto y compacto (se puede apagar con ROBOTECH_BLOQUE=0)
+    static bool bloqueAlto();
+    static double bloqueDist();
+
     static
     BallArea get_ball_area( const rcsc::WorldModel & wm );
     static

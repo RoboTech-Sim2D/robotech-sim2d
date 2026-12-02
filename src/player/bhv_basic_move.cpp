@@ -278,18 +278,25 @@ Bhv_BasicMove::execute( PlayerAgent * agent )
    // Aggressive line push: when WE have the ball or ball is in opp half,
    // defenders (roles 2-5) push up to compress the field and catch
    // opponents offside. Target = defense line + small buffer ahead.
+   // P13: con bloque alto el defensa que va retrasado respecto a SU posición
+   // (ya calculada a 'dist' m del balón por Strategy) sprinta hasta ella, sin
+   // el tope de x=-5 de antes, en cuanto el balón está 15 m por delante.
+   const bool p13 = Strategy::bloqueAlto();
    if ( ( role >= 2 && role <= 5 )
-        && ( wm.kickableTeammate() || wm.ball().pos().x > 0.0 )
+        && ( wm.kickableTeammate() || wm.ball().pos().x > 0.0
+             || ( p13 && wm.ball().pos().x > me.x + 15.0 ) )
         // Sprint a máxima potencia: no ejecutarlo rozando el umbral de daño
         // permanente de recovery (2400+600)
         && wm.self().stamina() > ServerParam::i().recoverDecThrValue() + 600.0
         && wm.ball().pos().x > -25.0
-        && me.x < wm.ourDefenseLineX() - 2.0 )
+        && ( p13 ? me.x < homePos.x - 3.0
+                 : me.x < wm.ourDefenseLineX() - 2.0 ) )
    {
        // Push up to the defensive line (don't lag behind)
        double push_x = std::min( wm.ourDefenseLineX() + 1.0, -5.0 );
        // Don't push past half line
        push_x = std::min( push_x, 0.0 );
+       if ( p13 ) push_x = homePos.x;
 
        if ( push_x > me.x + 1.5 )
        {

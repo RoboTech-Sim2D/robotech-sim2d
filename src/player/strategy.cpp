@@ -74,6 +74,7 @@
 #include <rcsc/game_mode.h>
 
 #include <iostream>
+#include <cstdlib>
 
 using namespace rcsc;
 
@@ -1951,6 +1952,39 @@ Strategy::isPersonalDefenseSituation( const WorldModel & wm, int unum ) const
     Offense + losing: roles 4-5 (side backs) push forward → attacking 3-4-3
     Deep defense: roles 7-8 (off. halves) compress backward
 */
+/*-------------------------------------------------------------------*/
+// P13: configuración del bloque alto. Se lee UNA vez del entorno para poder
+// comparar con/sin el cambio usando el MISMO binario (sin recompilar):
+//   ROBOTECH_BLOQUE=0        -> desactivado (comportamiento anterior)
+//   ROBOTECH_BLOQUE_DIST=10  -> metros entre balón y línea al defender (6-25)
+namespace {
+struct BloqueCfg {
+    bool on = true;
+    double dist = 10.0;
+    BloqueCfg()
+      {
+          if ( const char * e = std::getenv( "ROBOTECH_BLOQUE" ) )
+              on = ( e[0] != '0' );
+          if ( const char * d = std::getenv( "ROBOTECH_BLOQUE_DIST" ) )
+          {
+              const double v = std::atof( d );
+              if ( v >= 6.0 && v <= 25.0 ) dist = v;
+          }
+          std::cerr << "RoboTech P13 bloque alto: " << ( on ? "ON" : "OFF" )
+                    << " dist=" << dist << std::endl;
+      }
+};
+const BloqueCfg &
+bloqueCfg()
+{
+    static const BloqueCfg c;
+    return c;
+}
+}
+
+bool Strategy::bloqueAlto() { return bloqueCfg().on; }
+double Strategy::bloqueDist() { return bloqueCfg().dist; }
+
 void
 Strategy::applyDynamicFormationShifts( const WorldModel & wm,
                                         const Vector2D & ball_pos )
@@ -2005,7 +2039,13 @@ Strategy::applyDynamicFormationShifts( const WorldModel & wm,
 
     // ── F523: role 6 (idx 5) drops to back line when defending ──────────
     // Condition mirrors Cyrus: ball in own half OR opponent wins ball race by 2+
-    if ( ball_pos.x < 15.0 || opp_min < mate_min - 2 )
+    // P13: con bloque alto el medio defensivo solo se hunde con peligro real
+    // (antes lo hacía con balón en x<15, casi todo el partido, y dejaba el
+    // hueco entre líneas que aprovechan los rivales).
+    const bool f523_hundir = bloqueCfg().on
+        ? ( ball_pos.x < -20.0 || ( opp_min < mate_min - 2 && ball_pos.x < 0.0 ) )
+        : ( ball_pos.x < 15.0 || opp_min < mate_min - 2 );
+    if ( f523_hundir )
     {
         // Drop role 6 to be level with the deepest side-back (role 4 or 5)
         const double back_line_x = std::min( M_positions[3].x,
@@ -2073,6 +2113,89 @@ Strategy::applyDynamicFormationShifts( const WorldModel & wm,
         dlog.addText( Logger::TEAM,
                       __FILE__": F523: roles7-8 compress back (ball x=%.1f)",
                       ball_pos.x );
+    }
+
+    // ── P13 (RC26): BLOQUE ALTO Y COMPACTO ──────────────────────────────
+    // Medido en 144 partidos de RoboCup 2026: los 4 mejores defienden con la
+    // línea en x≈-17 y ~24 m de bloque; RoboTech con -22 y 31 m. Nuestra
+    // formación DT deja la línea 15 m detrás del balón en medio campo y
+    // estira el bloque a 40 m con el balón en campo rival.
+    //  1) La línea (roles 2-5) se coloca a 'dist' m del balón al defender
+    //     (dist+5 al atacar), sin pasar de x=0 (x=+5 si el rival sale desde
+    //     su área; x=+10 si atacamos) ni quedar a más de 3 m (6 m atacando)
+    //     por delante del rival de campo más atrasado: nadie queda solo a la
+    //     espalda. Solo sube, nunca baja lo que ya dice la formación.
+    //  2) Defendiendo: medios a 5-13 m de la línea, extremos a <=22 m; el 9
+    //     a <=28 m o presionando al balón (es el único que sale a presionar).
+    //  3) Atacando: los medios no se quedan pegados a la línea (>= 6 m).
+    //  4) Balón cerca de nuestra área (x<-32): la línea no se toca, pero los
+    //     extremos bajan a <=22 m y el 9 queda de salida a <=30 m.
+    // Protegiendo ventaja al final no actúa (manda el bloque bajo de arriba).
+    if ( bloqueCfg().on && ball_pos.x <= -32.0 )
+    {
+        double back = M_positions[1].x;
+        for ( int i = 1; i <= 4; ++i ) back = std::min( back, M_positions[i].x );
+        for ( int i = 8; i <= 9; ++i )
+            M_positions[i].x = std::min( M_positions[i].x, back + 22.0 );
+        M_positions[10].x = std::min( M_positions[10].x, back + 30.0 );
+    }
+    else if ( bloqueCfg().on )
+    {
+        const int total_cycles = ServerParam::i().actualHalfTime()
+                                 * ServerParam::i().nrNormalHalfs();
+        const int remaining = total_cycles - wm.time().cycle();
+        const bool protegiendo = ( score_diff >= 1 && remaining < 600 );
+        const bool defendiendo = ( opp_min <= mate_min );
+
+        if ( ! protegiendo )
+        {
+            double back = M_positions[1].x;
+            for ( int i = 1; i <= 4; ++i ) back = std::min( back, M_positions[i].x );
+
+            const double dist = bloqueCfg().dist;
+            double linea = ball_pos.x - ( defendiendo ? dist : dist + 5.0 );
+            const double tope = ( ! defendiendo ? 10.0
+                                  : ( ball_pos.x > 25.0 ? 5.0 : 0.0 ) );
+            linea = std::min( linea, tope );
+            if ( defendiendo ) linea = std::min( linea, ball_pos.x - 8.0 );
+
+            double rival_atras = 1000.0;
+            for ( auto o = wm.opponentsFromSelf().begin();
+                  o != wm.opponentsFromSelf().end(); ++o )
+            {
+                if ( ! *o || (*o)->goalie() || (*o)->posCount() > 20 ) continue;
+                rival_atras = std::min( rival_atras, (*o)->pos().x );
+            }
+            if ( rival_atras < 900.0 )
+                linea = std::min( linea, rival_atras + ( defendiendo ? 3.0 : 6.0 ) );
+
+            const double subir = linea - back;
+            if ( subir > 0.0 )
+            {
+                for ( int i = 1; i <= 4; ++i ) M_positions[i].x += subir;
+                back = linea;
+            }
+
+            if ( defendiendo )
+            {
+                for ( int i = 5; i <= 7; ++i )
+                    M_positions[i].x = std::min( std::max( M_positions[i].x, back + 5.0 ),
+                                                 back + 13.0 );
+                for ( int i = 8; i <= 9; ++i )
+                    M_positions[i].x = std::min( M_positions[i].x, back + 22.0 );
+                M_positions[10].x = std::min( M_positions[10].x,
+                                              std::max( back + 28.0, ball_pos.x - 5.0 ) );
+            }
+            else
+            {
+                for ( int i = 5; i <= 7; ++i )
+                    M_positions[i].x = std::max( M_positions[i].x, back + 6.0 );
+            }
+
+            dlog.addText( Logger::TEAM,
+                          __FILE__": P13 bloque alto: %s linea=%.1f subir=%.1f rival_atras=%.1f",
+                          defendiendo ? "DEF" : "ATK", back, subir, rival_atras );
+        }
     }
 }
 
