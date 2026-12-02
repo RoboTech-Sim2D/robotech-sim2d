@@ -254,10 +254,39 @@ final, la línea no sube. **Gate**: goles en contra ↓ contra los mismos rivale
 `analizar_equipos.py --nuestros` sobre la tanda, bloque ≤ 26 m y línea ≥ −19; GF no peor.
 Riesgo: medio (menos salidas al contragolpe; balones a la espalda de una línea más alta).
 
+### P13 — Bloque alto y compacto, versión fuerte (`strategy.cpp`, `bhv_basic_move.cpp`)
+Sustituye a P12 (tocan el mismo sitio: se aplica uno u otro). Diagnóstico sobre nuestra propia
+formación defensiva (`formations-dt/defense-formation.conf`, 77 posiciones):
+
+| Balón en x | Línea antes → P13 | Bloque antes → P13 |
+|---|---|---|
+| −55 a −30 (nuestra área) | −45.2 → −45.2 (no se toca) | 32.1 → 29.3 m |
+| −10 a 10 (medio campo) | −14.8 → −11.8 | 25.3 → 22.0 m |
+| 10 a 30 | −4.6 → +0.7 | 27.7 → 21.9 m |
+| 30 a 55 (rival sale de su área) | −1.2 → +5.0 | 39.9 → 30.2 m |
+
+Qué cambia:
+1. **Línea a 10 m del balón al defender** (15 m atacando), topes x=0 / +5 / +10, y nunca más de
+   3 m por delante del rival de campo más atrasado (nadie queda solo a la espalda). Solo sube.
+2. **Compacto al defender**: medios a 5–13 m de la línea, extremos ≤ 22 m; el 9 ≤ 28 m o
+   presionando el balón (es el único que sale a presionar).
+3. **Medio defensivo ya no se hunde** a la línea con balón en x<15 (casi todo el partido), solo
+   con peligro real (x<−20).
+4. **Sin el tope de x=−5** en el empuje de la defensa (`bhv_basic_move`): el defensa retrasado
+   sprinta a su posición en cuanto el balón está 15 m por delante.
+5. Con balón cerca de nuestra área la línea no se toca, pero los extremos bajan a ayudar.
+
+**Interruptor sin recompilar** (mismo binario para comparar):
+`ROBOTECH_BLOQUE=0` lo apaga; `ROBOTECH_BLOQUE_DIST=14` separa más la línea del balón (6–25).
+Cada jugador imprime al arrancar `RoboTech P13 bloque alto: ON dist=10`.
+
+Riesgo: balones largos a la espalda. Si `tanda.py` muestra más goles en contra, subir
+`ROBOTECH_BLOQUE_DIST` (12–14) antes de descartarlo.
+
 ### Siguientes candidatos (por construir)
-- **Retención (P13)**: los mejores dan 10+ pases por posesión. Revisar umbrales del generador de
+- **Retención (P14)**: los mejores dan 10+ pases por posesión. Revisar umbrales del generador de
   pases (pase seguro vs. vertical) y el apoyo corto del medio cercano (la rotación llegador/apoyo).
-- **Juego por el centro (P14)**: malus de banda en el evaluador (0.5 → 1.0, punto 2 del roadmap).
+- **Juego por el centro (P15)**: malus de banda en el evaluador (0.5 → 1.0, punto 2 del roadmap).
   Ojo: toca las mismas líneas que P08; hay que rehacerlo encima de P08.
 
 ---

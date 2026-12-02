@@ -293,11 +293,18 @@ def main():
     ap.add_argument("--nuestros", action="append", default=[],
                     help="carpetas con replays de RoboTech para compararlo")
     ap.add_argument("--max", type=int, default=0, help="máximo de replays (prueba)")
+    ap.add_argument("--salida", help="subcarpeta de analisis/ (default: torneo o nombre de --dir)")
     ap.add_argument("--min-partidos", type=int, default=3,
                     help="mínimo de partidos para salir en el reporte")
     a = ap.parse_args()
 
+    global OUT
     dirs = a.dir or [os.path.join(DEST, "logs")]
+    # con --dir propio no se pisa el reporte del torneo: analisis/<nombre>/
+    if a.salida:
+        OUT = os.path.join(OUT, a.salida)
+    elif a.dir:
+        OUT = os.path.join(OUT, os.path.basename(os.path.normpath(os.path.expanduser(a.dir[0]))))
     archivos = []
     for d in dirs + a.nuestros:
         d = os.path.expanduser(d)
