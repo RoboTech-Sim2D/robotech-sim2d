@@ -185,7 +185,7 @@ SampleCoach::initImpl( CmdLineParser & cmd_parser )
     if ( config().teamGraphicFile().empty() )
     {
         std::cerr << "Coach: Using embedded logo from team_logo.xpm" << std::endl;
-        M_team_graphic.createXpmTiles( robotech_logo );
+        M_team_graphic.fromRawXpm( robotech_logo );
     }
     else
     {

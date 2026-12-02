@@ -49,6 +49,10 @@ if(NOT Boost_FOUND)
   message(FATAL_ERROR "Boost not found!")
 endif()
 
+# librcsc uses POSIX threads internally. Link the platform thread flags
+# explicitly so executables also resolve pthread symbols on modern toolchains.
+find_package(Threads REQUIRED)
+
 # zlib
 find_package(ZLIB)
 if(ZLIB_FOUND)

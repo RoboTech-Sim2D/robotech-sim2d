@@ -18,6 +18,7 @@ target_link_libraries(sample_trainer
   PUBLIC
     ${LIBRCSC_LIB}
     Boost::system
+    Threads::Threads
     ZLIB::ZLIB
   )
 

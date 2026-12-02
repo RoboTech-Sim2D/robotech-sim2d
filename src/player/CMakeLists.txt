@@ -141,6 +141,7 @@ target_link_libraries(sample_player
   PUBLIC
     ${LIBRCSC_LIB}
     Boost::system
+    Threads::Threads
     ZLIB::ZLIB
   PRIVATE
   )
