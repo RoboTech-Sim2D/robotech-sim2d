@@ -63,6 +63,14 @@
 
 using namespace rcsc;
 
+namespace {
+// WorldModel::penaltyKickState() devuelve un puntero en librcsc support-v18
+// (y en la 19175f3 del README) y una referencia en librcsc master (rc2026).
+// Con estas dos sobrecargas el mismo código compila con cualquiera de las dos.
+inline const PenaltyKickState & pk_state( const PenaltyKickState & s ) { return s; }
+inline const PenaltyKickState & pk_state( const PenaltyKickState * s ) { return *s; }
+}
+
 /*-------------------------------------------------------------------*/
 /*!
 
@@ -71,7 +79,7 @@ bool
 Bhv_PenaltyKick::execute( PlayerAgent * agent )
 {
     const WorldModel & wm = agent->world();
-    const PenaltyKickState & state = wm.penaltyKickState();
+    const PenaltyKickState & state = pk_state( wm.penaltyKickState() );
 
     switch ( wm.gameMode().type() ) {
     case GameMode::PenaltySetup_:
@@ -188,7 +196,7 @@ Bhv_PenaltyKick::doKickerWait( PlayerAgent * agent )
     }
 #else
     const WorldModel & wm = agent->world();
-    const PenaltyKickState & state = wm.penaltyKickState();
+    const PenaltyKickState & state = pk_state( wm.penaltyKickState() );
 
     const int taker_unum = 11 - ( ( state.ourTakerCounter() - 1 ) % 11 );
     const double circle_r = ServerParam::i().centerCircleR() - 1.0;
@@ -280,7 +288,7 @@ bool
 Bhv_PenaltyKick::doKickerReady( PlayerAgent * agent )
 {
     const WorldModel & wm = agent->world();
-    const PenaltyKickState & state = wm.penaltyKickState();
+    const PenaltyKickState & state = pk_state( wm.penaltyKickState() );
 
     // stamina recovering...
     if ( wm.self().stamina() < ServerParam::i().staminaMax() - 10.0
@@ -442,7 +450,7 @@ bool
 Bhv_PenaltyKick::doShoot( PlayerAgent * agent )
 {
     const WorldModel & wm = agent->world();
-    const PenaltyKickState & state = wm.penaltyKickState();
+    const PenaltyKickState & state = pk_state( wm.penaltyKickState() );
 
     if ( wm.time().cycle() - state.time().cycle() > ServerParam::i().penTakenWait() - 25 )
     {

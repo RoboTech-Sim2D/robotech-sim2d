@@ -36,6 +36,19 @@ if(NOT LIBRCSC_INCLUDE_DIR)
   message(FATAL_ERROR "librcsc include dir not found!")
 endif()
 
+# The localization denoiser needs 3 inline methods that stock librcsc lacks
+# (docs/PARCHES_LIBRCSC.md). Fail here with the fix instead of a cryptic
+# "has no member named 'world_not_const'" compile error later.
+file(STRINGS "${LIBRCSC_INCLUDE_DIR}/rcsc/player/player_agent.h"
+  RT_LIBRCSC_PATCHED REGEX "world_not_const")
+if(NOT RT_LIBRCSC_PATCHED)
+  message(FATAL_ERROR
+    "Los headers de librcsc en ${LIBRCSC_INCLUDE_DIR} no tienen los parches de "
+    "RoboTech (docs/PARCHES_LIBRCSC.md). Aplicalos una vez y vuelve a correr cmake:\n"
+    "  sudo python3 ${PROJECT_SOURCE_DIR}/scripts/parchar_librcsc.py ${LIBRCSC_INCLUDE_DIR}\n"
+    "(sin sudo si esa carpeta es tuya)")
+endif()
+
 # remove variables from GUI
 mark_as_advanced(
   LIBRCSC_LIB

@@ -10,6 +10,14 @@ recompilar la .so).
 El paquete de competencia NO se ve afectado: `build_bin.sh` embebe nuestra
 librcsc.so ya construida.
 
+El equipo compila tanto con librcsc `support-v18` como con `master` (rc2026);
+el parche aplica igual en las dos. Si falta, `cmake` se detiene y muestra el
+comando exacto:
+
+```bash
+sudo python3 scripts/parchar_librcsc.py /usr/local/include   # o ~/rc/tools/include
+```
+
 ## 1. `rcsc/player/player_agent.h` — después del método `world()`
 
 ```cpp

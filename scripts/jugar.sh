@@ -105,6 +105,10 @@ estado() {
 check_basico() {
   [ -n "$SRV" ] && [ -x "$SRV" ] || { err "No encuentro rcssserver. Exporta RCSS_SERVER=/ruta/rcssserver"; return 1; }
   [ -x "$OURBIN/start.sh" ] || { err "Falta $OURBIN/start.sh: compila primero (inciso h)."; return 1; }
+  local b
+  for b in sample_player sample_coach; do
+    [ -x "$OURBIN/$b" ] || { err "Falta $OURBIN/$b: RoboTech no está compilado o la compilación falló (inciso h)."; return 1; }
+  done
   return 0
 }
 
@@ -203,8 +207,18 @@ lanzar_robotech() {   # $1 = nombre de equipo   $2 = alineación (default: la el
     err "No existe $ALIN_DIR/$alin. Genera las alineaciones: python3 scripts/generar_alineaciones.py"
     return 1
   fi
+  local antes despues
+  antes=$(pgrep -fc "$OURBIN/sample_player" 2>/dev/null); antes=${antes:-0}
+  # start.sh con ruta absoluta: así cada proceso lleva "$OURBIN/sample_player"
+  # en su línea de comandos y estado()/detener_todo() lo encuentran
   # shellcheck disable=SC2046
-  ( cd "$OURBIN" && ./start.sh -h localhost -p 6000 -t "$nombre" $(flag_alineacion "$alin") > "$TMP/robotech_$nombre.out" 2>&1 )
+  ( cd "$OURBIN" && "$OURBIN/start.sh" -h localhost -p 6000 -t "$nombre" $(flag_alineacion "$alin") > "$TMP/robotech_$nombre.out" 2>&1 )
+  sleep 1
+  despues=$(pgrep -fc "$OURBIN/sample_player" 2>/dev/null); despues=${despues:-0}
+  if [ $((despues - antes)) -lt 11 ]; then
+    err "Solo arrancaron $((despues - antes)) de 11 jugadores de '$nombre'. Mira $TMP/robotech_$nombre.out"
+    return 1
+  fi
   ok "RoboTech conectado como '$nombre' con ${W}$(titulo_alineacion "$alin")${N}."
 }
 
@@ -317,9 +331,10 @@ partido_vs_rival() {
   arrancar_servidor || return
   abrir_monitor
   if [ "$LADO" = izq ]; then
-    lanzar_robotech; sleep 1; lanzar_rival "$row"
+    # si RoboTech no arranca no lanzo al rival: se quedaría con nuestro lado
+    lanzar_robotech || return; sleep 1; lanzar_rival "$row" || return
   else
-    lanzar_rival "$row"; sleep 1; lanzar_robotech
+    lanzar_rival "$row" || return; sleep 1; lanzar_robotech || return
   fi
   echo
   ok "Partido listo: el servidor arranca solo cuando están los 22 jugadores."

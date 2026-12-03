@@ -39,14 +39,21 @@ The RoboTech codebase (inherited from Cyrus2D-base) depends on the following lib
 2.  **Install librcsc** (compatible with [librcsc-master-4c45970](https://github.com/helios-base/librcsc/tree/19175f339dcb5c3f61b56a8c1bff5345109f22ef)):
     ```bash
     git clone https://github.com/helios-base/librcsc.git
-    git checkout 19175f339dcb5c3f61b56a8c1bff5345109f22ef
     cd librcsc
+    git checkout 19175f339dcb5c3f61b56a8c1bff5345109f22ef
     mkdir build
     cd build
     cmake ..
     make
     sudo make install
     ```
+    The team also builds against the `support-v18` branch and the current `master` of librcsc.
+
+    **Required:** apply the RoboTech header patches to the installed librcsc (see [docs/PARCHES_LIBRCSC.md](docs/PARCHES_LIBRCSC.md)). From the root of this repository:
+    ```bash
+    sudo python3 scripts/parchar_librcsc.py /usr/local/include
+    ```
+    Without them `cmake` stops with a message telling you to run this command.
 
 3.  **Install Eigen3**:
     https://eigen.tuxfamily.org/dox/index.html

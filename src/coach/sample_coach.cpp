@@ -58,6 +58,28 @@
 
 using namespace rcsc;
 
+namespace {
+// librcsc master (rc2026) renombró TeamGraphic::createXpmTiles() a fromRawXpm().
+// Se usa el que exista, para compilar con librcsc support-v18 y con master.
+template < typename Graphic >
+auto
+load_raw_xpm( Graphic & g,
+              const char * const * xpm,
+              int ) -> decltype( g.fromRawXpm( xpm ) )
+{
+    return g.fromRawXpm( xpm );
+}
+
+template < typename Graphic >
+auto
+load_raw_xpm( Graphic & g,
+              const char * const * xpm,
+              long ) -> decltype( g.createXpmTiles( xpm ) )
+{
+    return g.createXpmTiles( xpm );
+}
+}
+
 
 struct RealSpeedMaxCmp
     : public std::binary_function< const PlayerType *,
@@ -185,7 +207,7 @@ SampleCoach::initImpl( CmdLineParser & cmd_parser )
     if ( config().teamGraphicFile().empty() )
     {
         std::cerr << "Coach: Using embedded logo from team_logo.xpm" << std::endl;
-        M_team_graphic.fromRawXpm( robotech_logo );
+        load_raw_xpm( M_team_graphic, robotech_logo, 0 );
     }
     else
     {
