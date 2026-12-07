@@ -118,3 +118,6 @@ scripts/*
 
 #Binaries Competitions
 release/*
+# alineaciones generadas: se crean con scripts/generar_alineaciones.py
+src/formations-alineaciones/*/
+*.bak
