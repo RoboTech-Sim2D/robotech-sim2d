@@ -219,7 +219,7 @@ lanzar_rival() {   # $1 = fila de OPPONENTS
   # comando que arranca al equipo completo dentro de su carpeta
   if [ "$style" = ss2d ]; then
     # formato oficial del torneo (SS2DTR): ./start IP RUTA NUM, un jugador por llamada; 12 = coach
-    cmd='for n in $(seq 1 12); do bash ./start 127.0.0.1 . $n & if [ $n = 1 ]; then sleep 2; else sleep 0.3; fi; done; wait'
+    cmd='for n in $(seq 1 12); do bash ./start '"${RC_HOST:-127.0.0.1}"' . $n & if [ $n = 1 ]; then sleep 2; else sleep 0.3; fi; done; wait'
   else
     [ "$style" = hp ] && args="-h localhost -p 6000"
     cmd="bash $launch $args"
@@ -245,12 +245,26 @@ lanzar_rival() {   # $1 = fila de OPPONENTS
 }
 
 elegir_rival() {   # imprime la fila elegida en stdout
-  local letras=( {a..z} {A..Z} ) vis=() ocultos=0 i row name rt dir nota
+  local letras=( {a..z} {A..Z} ) vis=() ocultos=0 i row name rt dir nota filtro=""
+  local total=0
   for row in "${OPPONENTS[@]}"; do
     IFS='|' read -r name rt dir _ <<< "$row"
-    if [ -d "$dir" ]; then vis+=( "$row" ); else ocultos=$((ocultos + 1)); fi
+    [ -d "$dir" ] && total=$((total + 1))
   done
   echo >&2
+  if [ $total -gt ${#letras[@]} ]; then
+    echo "${W}  Hay $total rivales instalados.${N} Escribe parte del nombre o del año" >&2
+    echo "  (ej.: helios, cyrus, 2021, yushan). Enter = los primeros ${#letras[@]}." >&2
+    read -r -p "  Buscar: " filtro
+  fi
+  for row in "${OPPONENTS[@]}"; do
+    IFS='|' read -r name rt dir _ <<< "$row"
+    if [ ! -d "$dir" ]; then ocultos=$((ocultos + 1)); continue; fi
+    if [ -n "$filtro" ] && ! printf '%s' "${name#RC26:}" | grep -qi -- "$filtro"; then continue; fi
+    vis+=( "$row" )
+  done
+  [ -n "$filtro" ] && [ ${#vis[@]} -eq 0 ] && { echo "  ${R}Ningún rival coincide con '$filtro'.${N}" >&2; echo ""; return; }
+  [ ${#vis[@]} -gt ${#letras[@]} ] && echo "  ${C}(se muestran ${#letras[@]} de ${#vis[@]}; afina la búsqueda para ver otros)${N}" >&2
   echo "${W}  ¿Contra quién?${N}" >&2
   [ ${#vis[@]} -gt 0 ] || { err "No tienes ningún rival instalado." >&2; echo ""; return; }
   for i in "${!vis[@]}"; do
@@ -262,7 +276,7 @@ elegir_rival() {   # imprime la fila elegida en stdout
     [ "$name" = HELIOS-base ] && [ ! -x "$dir/sample_player" ] && nota=" ${R}(sin compilar)${N}"
     echo "   ${letras[$i]}) ${name#RC26:}$nota$( [ "${name#RC26:}" != "$name" ] && echo "  ${C}[RoboCup]${N}")" >&2
   done
-  [ $ocultos -gt 0 ] && echo "   ${C}($ocultos rivales de la tabla no están instalados y no se muestran)${N}" >&2
+  [ $ocultos -gt 0 ] && [ -z "$filtro" ] && echo "   ${C}($ocultos rivales de la tabla no están instalados y no se muestran)${N}" >&2
   read -r -p "  Inciso: " k
   for i in "${!vis[@]}"; do
     [ "$k" = "${letras[$i]}" ] && { echo "${vis[$i]}"; return; }
