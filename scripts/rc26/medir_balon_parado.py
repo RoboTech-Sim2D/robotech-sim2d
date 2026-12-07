@@ -9,6 +9,7 @@ Lee los replays de una o dos tandas de tanda.py y cuenta, desde el lado de RoboT
     repetidos %       el saque se repitió (alguien tocó el balón dentro del área)
     perdidos_10s %    a los 100 ciclos el rival está más cerca del balón que nosotros
     GA_200            goles en contra en los 200 ciclos siguientes al saque
+                      (la jugada se corta en el siguiente saque de centro: gol o medio tiempo)
 
   Córners del RIVAL (P17)
     primer_palo_m     distancia media de nuestro jugador más cercano al primer palo,
@@ -102,9 +103,17 @@ def partido(path, nombre, verbose):
         return best
 
     goles_contra = [c for c, m in modes if m == "goal_" + ellos]
+    # Un saque de centro (tras un gol o al empezar el 2º tiempo) corta la jugada: sin esto,
+    # un saque justo antes del medio tiempo se "comía" el gol del rival tras su saque inicial.
+    cortes = [c for c, m in modes if m.startswith("kick_off") or m in ("before_kick_off", "time_over")]
+
+    def fin_jugada(c):
+        nxt = [k for k in cortes if k > c]
+        return min(c + VENTANA_GOL, nxt[0]) if nxt else c + VENTANA_GOL
 
     def gol_despues(c):
-        return any(c <= g <= c + VENTANA_GOL for g in goles_contra)
+        f = fin_jugada(c)
+        return any(c <= g <= f for g in goles_contra)
 
     r = {"partidos": 1, "GA": int(team[3] if nos == "l" else team[2]),
          "gk": 0, "gk_corto": 0, "gk_repetido": 0, "gk_perdido": 0, "gk_con_dato": 0, "gk_ga": 0,
@@ -140,7 +149,7 @@ def partido(path, nombre, verbose):
             r["gk_corto"] += 1
         else:
             tipo = "otro (%s)" % ("%s%d" % recv if recv else "nadie cerca")
-        b = bal(c1 + 100)
+        b = bal(c1 + 100) if c1 + 100 <= fin_jugada(c0) else None
         pos = None
         if b:
             dn, de = mas_cerca(c1 + 100, nos, b), mas_cerca(c1 + 100, ellos, b)
