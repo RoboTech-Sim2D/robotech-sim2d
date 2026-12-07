@@ -42,6 +42,7 @@ descripcion() {
     P05*) echo "Marcaje en balón parado rival (asignación greedy)";;
     P06*) echo "JUGADA NUEVA: córner ensayado (5 posiciones)";;
     P07*) echo "JUGADA NUEVA: saque de banda rápido";;
+    P16*) echo "DEFENSA: saque de puerta corto al lateral abierto      [A]";;
     P08*) echo "Optimización: Voronoi del evaluador 1 vez por ciclo";;
     P09*) echo "MEDIOS: 7 y 8 respetan su casilla en jugada de banda (O1)";;
     P11*) echo "Planificador ve más opciones (250→350)  [solo con P08]";;

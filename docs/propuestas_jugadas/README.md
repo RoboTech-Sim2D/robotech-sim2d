@@ -124,6 +124,41 @@ de cobertura; todos los agentes calculan lo mismo → sin doble marca y sin comu
 Si `x > 0`, ya pasaron 2 ciclos, el pateador ve el campo y hay un compañero a 4–15 m sin rival a
 <4.5 m → saca **ya**, sin esperar stamina 90 %. Aprovecha que el rival aún no cerró las líneas.
 
+### P16 — Saque de puerta corto al lateral (`bhv_set_play_goal_kick.cpp`) — Bloque A
+Es la idea 4 de «Ideas para siguientes tandas» ("salida corta en saque de puerta").
+
+**Diagnóstico.** En el saque de puerta el que saca busca pase con el planner (`doPass`); si no
+encuentra, patea largo al costado lejano (`doKickToFarSide`) o despeja (`Body_ClearBall`). Ese
+balón largo queda dividido y contra equipos que presionan arriba el rival lo recupera cerca de
+nuestra área (cuánto, lo dice `medir_balon_parado.py`: "balón rival a los 10 s"). Además, si un
+compañero toca el balón **dentro** del área antes de que salga, el servidor repite el saque.
+
+**Qué cambia** (solo en saque de puerta propio):
+- El lateral del lado del balón (4 o 5, según la y de su posición en la formación) se abre a
+  4 m por fuera del costado del área: (−40, ±24.2).
+- El que saca, antes del planner, le pasa corto si: el lateral ya llegó (≤3 m del punto),
+  recibe fuera del área, ningún rival a <4.5 m de él y ninguno sobre la línea de pase. El balón
+  llega con velocidad 1.0 a sus pies. Si algo falla → flujo original (planner → despeje).
+- Nadie de los nuestros intercepta el balón dentro de nuestra área mientras dura el saque
+  (evita que el servidor lo repita).
+
+**Interruptor sin recompilar:** `ROBOTECH_SAQUE_CORTO=0` lo apaga. Cada jugador imprime en el
+primer saque de puerta propio `RoboTech P16 saque de puerta corto: ON`.
+
+**Riesgo: medio.** Un pase corto interceptado junto a nuestra área es casi gol en contra. Por
+eso solo se da con el lateral libre y la línea limpia; si el rival presiona al lateral, se
+despeja como antes.
+
+**Medir** (mismo binario, 10–20 partidos por tanda, mismo rival):
+```bash
+ROBOTECH_SAQUE_CORTO=0 python3 scripts/rc26/tanda.py --rival helios2026 --partidos 10 --etiqueta p16_off
+python3 scripts/rc26/tanda.py --rival helios2026 --partidos 10 --etiqueta p16_on
+python3 scripts/rc26/tanda.py --comparar p16_off p16_on
+python3 scripts/rc26/medir_balon_parado.py p16_off p16_on
+```
+**Gate:** "balón rival a los 10 s" tras nuestro saque de puerta ↓, saques repetidos sin subir,
+goles en contra ≤200 ciclos tras el saque sin subir, y goles en contra totales no peores.
+
 ### Ideas para siguientes tandas (no implementadas)
 1. **Kick-off ensayado**: hoy pasa atrás al más cercano. Variante: pase al medio de banda (7/8) con
    9 y 10 en carrera desde x = −0.5 por los carriles exteriores.

@@ -1,0 +1,203 @@
+diff --git a/src/player/setplay/bhv_set_play_goal_kick.cpp b/src/player/setplay/bhv_set_play_goal_kick.cpp
+index dda9f70..8843efa 100644
+--- a/src/player/setplay/bhv_set_play_goal_kick.cpp
++++ b/src/player/setplay/bhv_set_play_goal_kick.cpp
+@@ -59,11 +59,134 @@
+ #include <rcsc/common/server_param.h>
+ 
+ #include <rcsc/geom/rect_2d.h>
++#include <rcsc/geom/segment_2d.h>
+ 
+ #include <rcsc/math_util.h>
+ 
++#include <cstdlib>
++#include <iostream>
++
+ using namespace rcsc;
+ 
++namespace {
++
++/*-------------------------------------------------------------------*/
++// P16 (bloque A): SAQUE DE PUERTA CORTO. Hoy el saque se patea lejos y casi
++// siempre se pierde. El lateral del lado del balón (4 o 5) se abre por fuera
++// del costado del área y, si está libre, recibe un pase corto.
++// Se apaga con ROBOTECH_SAQUE_CORTO=0 para comparar con el MISMO binario.
++bool
++saque_corto_on()
++{
++    static const bool on = []() {
++        const char * e = std::getenv( "ROBOTECH_SAQUE_CORTO" );
++        const bool v = ! ( e && e[0] == '0' );
++        std::cerr << "RoboTech P16 saque de puerta corto: "
++                  << ( v ? "ON" : "OFF" ) << std::endl;
++        return v;
++    }();
++    return on;
++}
++
++// Lateral (4 o 5) que juega del lado del balón, según la formación.
++int
++ball_side_back( const WorldModel & wm )
++{
++    const Vector2D h4 = Strategy::i().getPosition( 4 );
++    const Vector2D h5 = Strategy::i().getPosition( 5 );
++    if ( ! h4.isValid() || ! h5.isValid() ) return 0;
++    const int neg_side = ( h4.y <= h5.y ) ? 4 : 5;  // el que juega en y < 0
++    const int pos_side = ( neg_side == 4 ) ? 5 : 4;
++    return ( wm.ball().pos().y < 0.0 ) ? neg_side : pos_side;
++}
++
++// Dónde se abre el lateral: 4 m por fuera del costado del área. Tiene que
++// recibir AFUERA: el servidor repite el saque si alguien que no sea el que
++// saca toca el balón antes de que salga del área.
++Vector2D
++short_spot( const WorldModel & wm )
++{
++    const ServerParam & SP = ServerParam::i();
++    const double side = ( wm.ball().pos().y < 0.0 ? -1.0 : 1.0 );
++    return Vector2D( SP.ourPenaltyAreaLineX() - 4.0,
++                     side * ( SP.penaltyAreaHalfWidth() + 4.0 ) );
++}
++
++// El que saca le da el pase corto al lateral si ya se abrió y está libre.
++bool
++do_short_pass( PlayerAgent * agent )
++{
++    if ( ! saque_corto_on() ) return false;
++
++    const WorldModel & wm = agent->world();
++    const ServerParam & SP = ServerParam::i();
++
++    const int recv_unum = ball_side_back( wm );
++    if ( recv_unum == 0 || recv_unum == wm.self().unum() ) return false;
++
++    const PlayerObject * recv = nullptr;
++    for ( const PlayerObject * tm : wm.teammates() )
++    {
++        if ( tm && tm->unum() == recv_unum ) { recv = tm; break; }
++    }
++    if ( ! recv || recv->posCount() > 3 ) return false;
++
++    // todavía no llega a abrirse
++    if ( recv->pos().dist( short_spot( wm ) ) > 3.0 ) return false;
++
++    // recibe fuera del área o no sirve
++    const Vector2D target = recv->inertiaFinalPoint();
++    if ( target.x < SP.ourPenaltyAreaLineX() + 1.0
++         && target.absY() < SP.penaltyAreaHalfWidth() + 1.0 )
++    {
++        return false;
++    }
++
++    const double dist = wm.ball().pos().dist( target );
++    if ( dist < 5.0 ) return false;
++
++    // libre: ningún rival a menos de 4.5 m del lateral ni sobre la línea de pase
++    double opp_d = 1000.0;
++    int blockers = 0;
++    const Segment2D line( wm.ball().pos(), target );
++    for ( const PlayerObject * op : wm.opponents() )
++    {
++        if ( ! op || op->posCount() > 10 ) continue;
++        opp_d = std::min( opp_d, op->pos().dist( target ) );
++        const Vector2D proj = line.projection( op->pos() );
++        if ( ! proj.isValid() ) continue;
++        const double along = wm.ball().pos().dist( proj );
++        if ( op->pos().dist( proj ) < 1.0 + along * 0.07 ) ++blockers;
++    }
++    if ( opp_d < 4.5 || blockers > 0 )
++    {
++        dlog.addText( Logger::TEAM,
++                      __FILE__": (P16) lateral %d marcado opp_d=%.1f blockers=%d",
++                      recv_unum, opp_d, blockers );
++        return false;
++    }
++
++    // llega con velocidad 1.0 a los pies del lateral
++    const double max_speed = std::min( SP.ballSpeedMax(),
++                                       wm.self().kickRate() * SP.maxPower() );
++    double speed = calc_first_term_geom_series_last( 1.0, dist, SP.ballDecay() );
++    if ( speed > max_speed * 1.05 ) return false;
++    speed = std::min( speed, max_speed );
++
++    agent->debugClient().addMessage( "GoalKick:Short%d", recv_unum );
++    agent->debugClient().setTarget( target );
++    dlog.addText( Logger::TEAM,
++                  __FILE__": (P16) pase corto a %d (%.1f %.1f) speed=%.2f",
++                  recv_unum, target.x, target.y, speed );
++
++    Body_KickOneStep( target, speed ).execute( agent );
++    agent->setNeckAction( new Neck_ScanField() );
++    agent->setIntention( new IntentionWaitAfterSetPlayKick() );
++    return true;
++}
++
++} // end noname namespace
++
+ /*-------------------------------------------------------------------*/
+ /*!
+   execute action
+@@ -114,6 +237,12 @@ Bhv_SetPlayGoalKick::doKick( PlayerAgent * agent )
+         return;
+     }
+ 
++    // P16: primero el pase corto al lateral que se abrió
++    if ( do_short_pass( agent ) )
++    {
++        return;
++    }
++
+     if ( doPass( agent ) )
+     {
+         return;
+@@ -384,6 +513,19 @@ Bhv_SetPlayGoalKick::doIntercept( PlayerAgent * agent )
+     }
+ 
+     Vector2D trap_pos = wm.ball().inertiaPoint( self_min );
++
++    // P16: mientras el balón no salga del área sigue el saque de puerta, y si
++    // otro compañero lo toca ahí el servidor lo repite. Esperarlo afuera.
++    if ( saque_corto_on()
++         && trap_pos.x < ServerParam::i().ourPenaltyAreaLineX() + 0.5
++         && trap_pos.absY() < ServerParam::i().penaltyAreaHalfWidth() + 0.5 )
++    {
++        dlog.addText( Logger::TEAM,
++                      __FILE__": (P16) no intercepto dentro del área (%.1f %.1f)",
++                      trap_pos.x, trap_pos.y );
++        return false;
++    }
++
+     if ( ( trap_pos.x > ServerParam::i().ourPenaltyAreaLineX() - 8.0
+            && trap_pos.absY() > ServerParam::i().penaltyAreaHalfWidth() - 5.0 )
+          || wm.ball().vel().r2() < std::pow( 0.5, 2 ) )
+@@ -419,13 +561,26 @@ Bhv_SetPlayGoalKick::doMove( PlayerAgent * agent )
+     if ( dist_thr < 1.0 ) dist_thr = 1.0;
+ 
+     Vector2D target_point = Strategy::i().getPosition( wm.self().unum() );
+-    target_point.y += wm.ball().pos().y * 0.5;
+-    if ( target_point.absY() > ServerParam::i().pitchHalfWidth() - 1.0 )
++
++    // P16: el lateral del lado del balón se abre por fuera del área
++    const bool abrirse = ( saque_corto_on()
++                           && wm.self().unum() == ball_side_back( wm ) );
++    if ( abrirse )
+     {
+-        target_point.y = sign( target_point.y ) * ( ServerParam::i().pitchHalfWidth() - 1.0 );
++        target_point = short_spot( wm );
++        agent->debugClient().addMessage( "GoalKick:OpenSB" );
++    }
++    else
++    {
++        target_point.y += wm.ball().pos().y * 0.5;
++        if ( target_point.absY() > ServerParam::i().pitchHalfWidth() - 1.0 )
++        {
++            target_point.y = sign( target_point.y ) * ( ServerParam::i().pitchHalfWidth() - 1.0 );
++        }
+     }
+ 
+-    if ( wm.self().stamina() > ServerParam::i().staminaMax() * 0.9 )
++    if ( ! abrirse
++         && wm.self().stamina() > ServerParam::i().staminaMax() * 0.9 )
+     {
+         const PlayerObject * nearest_opp = wm.getOpponentNearestToSelf( 5 );
+ 
