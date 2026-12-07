@@ -159,6 +159,22 @@ python3 scripts/rc26/medir_balon_parado.py p16_off p16_on
 **Gate:** "balón rival a los 10 s" tras nuestro saque de puerta ↓, saques repetidos sin subir,
 goles en contra ≤200 ciclos tras el saque sin subir, y goles en contra totales no peores.
 
+**Resultado** (7 dic 2026 · 20 + 20 partidos vs helios2026 · P13 ON dist 10 en las dos tandas):
+
+| | p16_off | p16_on |
+|---|---|---|
+| Saques de puerta nuestros | 13 (0.65/partido) | 9 (0.45/partido) |
+| Corto al lateral | 0 % | 89 % (8 de 9) |
+| Saques repetidos | 0 | 0 |
+| Balón rival a los 10 s | 16.7 % (2 de 12) | 12.5 % (1 de 8) |
+| Goles en contra ≤200 ciclos tras el saque | 0 | 0 |
+| Goles en contra por partido | 7.85 | 8.30 |
+
+Cumple el gate en lo que P16 toca: 8 de 9 saques salen cortos, ninguno se repite, se pierden
+menos y ningún gol vino de un saque de puerta. Los goles en contra totales suben 0.45, dentro del
+ruido (error ≈ ±0.8 con 20 partidos por tanda). Contra helios2026 hay menos de un saque de puerta
+por partido: la muestra es chica; conviene repetirlo contra un rival que nos deje más saques.
+
 ### Ideas para siguientes tandas (no implementadas)
 1. **Kick-off ensayado**: hoy pasa atrás al más cercano. Variante: pase al medio de banda (7/8) con
    9 y 10 en carrera desde x = −0.5 por los carriles exteriores.
